@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import CloudKit
 import CoreData
 import SwiftData
 import UIKit
@@ -1223,12 +1224,14 @@ final class SwiftDataModelTests: XCTestCase {
     // MARK: Schema
 
     func testSchemaVersions() {
-        XCTAssertEqual(DB.models.count, 7)
-        XCTAssertEqual(DB.versionIdentifier, Schema.Version(2, 0, 0), "The app uses version 2")
+        XCTAssertEqual(DB.models.count, 9, "Version 3 adds Library and SyncRecord")
+        XCTAssertEqual(DB.versionIdentifier, Schema.Version(3, 0, 0), "The app uses version 3")
         XCTAssertEqual(CocktailSchemaV1.versionIdentifier, Schema.Version(1, 0, 0), "Version 1 is kept for upgrades")
         XCTAssertEqual(CocktailSchemaV1.models.count, 7)
-        XCTAssertEqual(CocktailMigrationPlan.schemas.count, 2)
-        XCTAssertEqual(CocktailMigrationPlan.stages.count, 1, "One step: version 1 to version 2")
+        XCTAssertEqual(CocktailSchemaV2.versionIdentifier, Schema.Version(2, 0, 0), "Version 2 is kept for upgrades")
+        XCTAssertEqual(CocktailSchemaV2.models.count, 7)
+        XCTAssertEqual(CocktailMigrationPlan.schemas.count, 3)
+        XCTAssertEqual(CocktailMigrationPlan.stages.count, 2, "Two steps: version 1 to 2, then 2 to 3")
     }
 
     // MARK: Defaults and enums
@@ -2195,7 +2198,7 @@ final class TemplateSuggesterTests: XCTestCase {
     }
 }
 
-/// A database made with data model version 1 upgrades to version 2 with everything intact.
+/// Databases made with data model versions 1 and 2 upgrade to the current version with everything intact.
 final class SchemaMigrationTests: XCTestCase {
     private var folder: URL!
 
@@ -2253,6 +2256,7 @@ final class SchemaMigrationTests: XCTestCase {
         XCTAssertEqual(negroni.orderedIngredients.map(\.displayText), ["1 part Gin"])
         XCTAssertEqual(negroni.orderedIngredients.first?.style?.name, "London Dry")
         XCTAssertNil(negroni.template, "The new field starts empty")
+        XCTAssertNil(negroni.library, "Existing recipes are in My Library")
 
         let bottle = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Bottle>()).first)
         XCTAssertEqual(bottle.brand, "Tanqueray")
@@ -2266,6 +2270,257 @@ final class SchemaMigrationTests: XCTestCase {
         try ModelSeeder.fillInTemplates(context: context)
         XCTAssertEqual(negroni.template, .martini)
     }
+
+    /// Writes a small version 2 database: a style, a cocktail with a template and an ingredient, a bottle and a menu.
+    private func makeVersion2Store(at url: URL) throws {
+        let schema = Schema(versionedSchema: CocktailSchemaV2.self)
+        let container = try ModelContainer(for: schema, configurations: ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none))
+        let context = ModelContext(container)
+        let bourbon = CocktailSchemaV2.SpiritStyle(name: "Bourbon", family: .whiskey, isBuiltIn: true)
+        context.insert(bourbon)
+        let renewal = CocktailSchemaV2.Cocktail(name: "Bourbon Renewal", source: .original, method: "Shake with ice")
+        context.insert(renewal)
+        renewal.baseStyle = bourbon
+        renewal.template = .sidecar
+        let whiskey = CocktailSchemaV2.RecipeIngredient(position: 0, name: "Bourbon", amount: 2, unit: .part)
+        context.insert(whiskey)
+        whiskey.cocktail = renewal
+        whiskey.style = bourbon
+        let bottle = CocktailSchemaV2.Bottle(brand: "Buffalo Trace", stock: .full, bottleCount: 1)
+        context.insert(bottle)
+        bottle.style = bourbon
+        let menu = CocktailSchemaV2.Menu(name: "Saturday")
+        context.insert(menu)
+        let entry = CocktailSchemaV2.MenuEntry(position: 0)
+        context.insert(entry)
+        entry.menu = menu
+        entry.cocktail = renewal
+        try context.save()
+    }
+
+    func testVersion2DatabaseUpgradesIntoMyLibrary() throws {
+        let url = folder.appendingPathComponent("Cocktails.store")
+        try makeVersion2Store(at: url)
+
+        let container = try CocktailModelContainer.make(url: url)
+        let context = ModelContext(container)
+        let renewal = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Cocktail>()).first)
+        XCTAssertEqual(renewal.name, "Bourbon Renewal")
+        XCTAssertEqual(renewal.template, .sidecar, "The template chosen in version 2 is kept")
+        XCTAssertEqual(renewal.baseStyle?.name, "Bourbon")
+        XCTAssertEqual(renewal.orderedIngredients.map(\.displayText), ["2 parts Bourbon"])
+        XCTAssertNil(renewal.library, "Existing recipes are in My Library")
+
+        let style = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.SpiritStyle>()).first)
+        XCTAssertNil(style.library)
+        let menu = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Menu>()).first)
+        XCTAssertNil(menu.library)
+        XCTAssertEqual(menu.orderedEntries.compactMap { $0.cocktail?.name }, ["Bourbon Renewal"])
+        let bottle = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Bottle>()).first)
+        XCTAssertEqual(bottle.brand, "Buffalo Trace")
+        XCTAssertEqual(bottle.style?.name, "Bourbon")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Library>()), 0, "No shared libraries yet")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.SyncRecord>()), 0, "Nothing has synced yet")
+    }
+}
+
+/// Built-in spirit types and recipes get the same ID on every device, so iCloud keeps one copy of each.
+final class BuiltInIDTests: XCTestCase {
+    private var container: ModelContainer!
+    private var context: ModelContext!
+
+    override func setUpWithError() throws {
+        container = try CocktailModelContainer.make(inMemory: true)
+        context = ModelContext(container)
+    }
+
+    override func tearDownWithError() throws {
+        context = nil
+        container = nil
+    }
+
+    func testIDsNeverChange() {
+        // These exact values may already be in iCloud; if this fails, the formula changed and must be put back.
+        XCTAssertEqual(BuiltInID.cocktail(named: "Negroni").uuidString, "8242F0B7-90A7-552F-8D9C-48B256915DEE")
+        XCTAssertEqual(BuiltInID.style(named: "London Dry").uuidString, "7785AE98-20F2-51BA-BDE0-F9BB927AA46C")
+    }
+
+    func testIDsIgnoreCaseAndSpacesAndDifferByKind() {
+        XCTAssertEqual(BuiltInID.cocktail(named: " negroni "), BuiltInID.cocktail(named: "Negroni"))
+        XCTAssertNotEqual(BuiltInID.cocktail(named: "Negroni"), BuiltInID.cocktail(named: "Boulevardier"))
+        XCTAssertNotEqual(BuiltInID.cocktail(named: "Bourbon"), BuiltInID.style(named: "Bourbon"))
+    }
+
+    func testFreshSeedUsesFixedIDs() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+
+        let cocktails = try context.fetch(FetchDescriptor<DB.Cocktail>())
+        XCTAssertEqual(cocktails.count, SeedData.classics.count)
+        for cocktail in cocktails {
+            XCTAssertEqual(cocktail.id, BuiltInID.cocktail(named: cocktail.name), cocktail.name)
+        }
+        let styles = try context.fetch(FetchDescriptor<DB.SpiritStyle>())
+        XCTAssertEqual(styles.count, SpiritTaxonomy.builtInStyles.count)
+        for style in styles {
+            XCTAssertEqual(style.id, BuiltInID.style(named: style.name), style.name)
+        }
+        XCTAssertEqual(Set(cocktails.map(\.id)).count, cocktails.count, "No two recipes share an ID")
+    }
+
+    func testHouseFavoritesUseFixedIDs() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        try ModelSeeder.addHouseFavorites(context: context)
+        let cocktails = try context.fetch(FetchDescriptor<DB.Cocktail>())
+        for seed in SeedData.favorites {
+            let cocktail = try XCTUnwrap(cocktails.first { $0.name == seed.name }, seed.name)
+            XCTAssertEqual(cocktail.id, BuiltInID.cocktail(named: seed.name), seed.name)
+        }
+    }
+
+    func testExistingBuiltInsGetFixedIDsAndYourOwnKeepTheirs() throws {
+        // As in a database made before IDs were fixed: random IDs everywhere.
+        let londonDry = DB.SpiritStyle(name: "London Dry", family: .gin, isBuiltIn: true)
+        let negroni = DB.Cocktail(name: "Negroni", source: .classic)
+        let mine = DB.Cocktail(name: "Bill's Sour", source: .original)
+        let myStyle = DB.SpiritStyle(name: "Barrel-Aged Gin", family: .gin)
+        [londonDry, myStyle].forEach { context.insert($0) }
+        [negroni, mine].forEach { context.insert($0) }
+        let mineID = mine.id
+        let myStyleID = myStyle.id
+        try context.save()
+
+        try ModelSeeder.assignBuiltInIDs(context: context)
+        XCTAssertEqual(negroni.id, BuiltInID.cocktail(named: "Negroni"))
+        XCTAssertEqual(londonDry.id, BuiltInID.style(named: "London Dry"))
+        XCTAssertEqual(mine.id, mineID, "Your own recipes keep their IDs")
+        XCTAssertEqual(myStyle.id, myStyleID, "Your own types keep their IDs")
+
+        // Running again changes nothing.
+        try ModelSeeder.assignBuiltInIDs(context: context)
+        XCTAssertEqual(negroni.id, BuiltInID.cocktail(named: "Negroni"))
+        XCTAssertFalse(context.hasChanges)
+    }
+
+    func testUpgradedAndFreshDatabasesMatch() throws {
+        // Upgraded: classics seeded with random IDs, then fixed at launch.
+        for seed in SeedData.classics.prefix(5) {
+            context.insert(DB.Cocktail(name: seed.name, source: .classic))
+        }
+        try context.save()
+        try ModelSeeder.assignBuiltInIDs(context: context)
+        let upgraded = Set(try context.fetch(FetchDescriptor<DB.Cocktail>()).map(\.id))
+
+        // Fresh: a new database on another device.
+        let otherContainer = try CocktailModelContainer.make(inMemory: true)
+        let other = ModelContext(otherContainer)
+        try ModelSeeder.seedBuiltIns(context: other, defaults: nil)
+        let fresh = Set(try other.fetch(FetchDescriptor<DB.Cocktail>()).map(\.id))
+
+        XCTAssertEqual(upgraded.count, 5)
+        XCTAssertTrue(upgraded.isSubset(of: fresh), "The same recipes have the same IDs on both devices")
+    }
+
+    func testOnlyTheOldestDuplicateGetsTheFixedID() throws {
+        let first = DB.Cocktail(name: "Negroni", source: .classic)
+        first.dateAdded = Date(timeIntervalSince1970: 0)
+        let second = DB.Cocktail(name: "negroni", source: .original)
+        second.dateAdded = Date(timeIntervalSince1970: 100)
+        context.insert(second)
+        context.insert(first)
+        let secondID = second.id
+        try context.save()
+
+        try ModelSeeder.assignBuiltInIDs(context: context)
+        XCTAssertEqual(first.id, BuiltInID.cocktail(named: "Negroni"))
+        XCTAssertEqual(second.id, secondID, "IDs stay unique")
+    }
+
+    func testItemsInASharedLibraryAreLeftAlone() throws {
+        let library = DB.Library(name: "Shared Library", ownerName: "Friend", zoneName: "Library", zoneOwnerName: "_friend")
+        context.insert(library)
+        let negroni = DB.Cocktail(name: "Negroni", source: .classic)
+        context.insert(negroni)
+        negroni.library = library
+        let sharedID = negroni.id
+        try context.save()
+
+        try ModelSeeder.assignBuiltInIDs(context: context)
+        XCTAssertEqual(negroni.id, sharedID, "A shared library's IDs come from its owner")
+    }
+}
+
+/// Libraries shared with you hold their own cocktails, menus and types; My Library is everything else.
+final class LibraryTests: XCTestCase {
+    private var container: ModelContainer!
+    private var context: ModelContext!
+
+    override func setUpWithError() throws {
+        container = try CocktailModelContainer.make(inMemory: true)
+        context = ModelContext(container)
+    }
+
+    override func tearDownWithError() throws {
+        context = nil
+        container = nil
+    }
+
+    func testNewItemsAreInMyLibrary() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let cocktail = try CocktailStore(context: context).addCocktail(name: "Bill's Sour")
+        XCTAssertNil(cocktail.library)
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DB.Cocktail>()).allSatisfy { $0.library == nil })
+        XCTAssertTrue(try context.fetch(FetchDescriptor<DB.SpiritStyle>()).allSatisfy { $0.library == nil })
+    }
+
+    func testYourOwnLibraryCanAlwaysBeEdited() {
+        let mine = DB.Library(name: "My Library", ownerName: "Bill", zoneName: "Library", zoneOwnerName: "_me", isOwned: true)
+        XCTAssertTrue(mine.canEdit)
+        let shared = DB.Library(name: "Friend's Library", ownerName: "Friend", zoneName: "Library", zoneOwnerName: "_friend")
+        XCTAssertFalse(shared.canEdit, "View only unless the owner allows editing")
+    }
+
+    func testRemovingASharedLibraryRemovesOnlyItsItems() throws {
+        let gin = DB.SpiritStyle(name: "London Dry", family: .gin, isBuiltIn: true)
+        let myNegroni = DB.Cocktail(name: "Negroni", source: .classic)
+        let bottle = DB.Bottle(brand: "Tanqueray")
+        context.insert(gin)
+        context.insert(myNegroni)
+        context.insert(bottle)
+        bottle.style = gin
+        myNegroni.baseStyle = gin
+
+        let library = DB.Library(name: "Friend's Library", ownerName: "Friend", zoneName: "Library", zoneOwnerName: "_friend")
+        context.insert(library)
+        let theirGin = DB.SpiritStyle(name: "London Dry", family: .gin, isBuiltIn: true)
+        let theirNegroni = DB.Cocktail(name: "Negroni", source: .classic)
+        let theirIngredient = DB.RecipeIngredient(position: 0, name: "Gin", amount: 1, unit: .part)
+        let theirMenu = DB.Menu(name: "Their Party")
+        let theirEntry = DB.MenuEntry(position: 0)
+        context.insert(theirGin)
+        context.insert(theirNegroni)
+        context.insert(theirIngredient)
+        context.insert(theirMenu)
+        context.insert(theirEntry)
+        theirGin.library = library
+        theirNegroni.library = library
+        theirNegroni.baseStyle = theirGin
+        theirIngredient.cocktail = theirNegroni
+        theirMenu.library = library
+        theirEntry.menu = theirMenu
+        theirEntry.cocktail = theirNegroni
+        try context.save()
+
+        context.delete(library)
+        try context.save()
+
+        XCTAssertEqual(try context.fetch(FetchDescriptor<DB.Cocktail>()).map(\.name), ["Negroni"])
+        XCTAssertNil(try context.fetch(FetchDescriptor<DB.Cocktail>()).first?.library, "Your Negroni stays")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.SpiritStyle>()), 1)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Menu>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.MenuEntry>()), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.RecipeIngredient>()), 0)
+        XCTAssertEqual(bottle.style?.name, "London Dry", "My Bar keeps its links")
+    }
 }
 
 /// Version, build and data model version for the splash screen and Settings.
@@ -2273,7 +2528,7 @@ final class AppInfoTests: XCTestCase {
     func testVersionLines() {
         XCTAssertEqual(AppInfo.versionLine(version: "2.0", build: "3"), "Version 2.0 (3)")
         XCTAssertEqual(AppInfo.dataModelLine("1.0.0"), "Data model 1.0.0")
-        XCTAssertEqual(AppInfo.dataModelVersion, "2.0.0", "Matches the current schema (CocktailSchemaV2)")
+        XCTAssertEqual(AppInfo.dataModelVersion, "3.0.0", "Matches the current schema (CocktailSchemaV3)")
     }
 
     func testImportSummaryOnTheAboutScreen() {
@@ -3297,6 +3552,1084 @@ final class IngredientFormatterTests: XCTestCase {
         )
         XCTAssertEqual(IngredientFormatter.text(for: cocktail.orderedIngredients),
                        "1 part Gin\n1 part Campari\n1 part Sweet Vermouth\nOrange peel, to garnish")
+    }
+}
+
+// MARK: - iCloud records
+
+/// Items become iCloud records and come back unchanged on another device (sync and sharing, step 2a).
+final class CloudRecordsTests: XCTestCase {
+    /// Two databases, standing in for two devices. Both have the built-in types, with the same fixed IDs.
+    private var containerA: ModelContainer!
+    private var containerB: ModelContainer!
+    private var a: ModelContext!
+    private var b: ModelContext!
+
+    override func setUpWithError() throws {
+        containerA = try CocktailModelContainer.make(inMemory: true)
+        containerB = try CocktailModelContainer.make(inMemory: true)
+        a = ModelContext(containerA)
+        b = ModelContext(containerB)
+        try ModelSeeder.addMissingStyles(context: a, defaults: nil)
+        try ModelSeeder.addMissingStyles(context: b, defaults: nil)
+    }
+
+    override func tearDownWithError() throws {
+        a = nil
+        b = nil
+        containerA = nil
+        containerB = nil
+    }
+
+    private func style(_ name: String, in context: ModelContext) throws -> DB.SpiritStyle {
+        try XCTUnwrap(try StyleStore(context: context).style(named: name), "No style named \(name)")
+    }
+
+    private func cocktails(in context: ModelContext) throws -> [DB.Cocktail] {
+        try context.fetch(FetchDescriptor<DB.Cocktail>(sortBy: [SortDescriptor(\.name)]))
+    }
+
+    /// A sour with every kind of ingredient row, a base spirit, a template and a photo.
+    private func makeSour(in context: ModelContext) throws -> DB.Cocktail {
+        let bourbon = try style("Bourbon", in: context)
+        let cocktail = DB.Cocktail(name: "Test Sour", source: .website, method: "Dry shake\nShake with ice")
+        context.insert(cocktail)
+        cocktail.baseStyle = bourbon
+        cocktail.isFavorite = true
+        cocktail.template = .daiquiri
+        cocktail.originalIngredientsText = "2 oz bourbon"
+        cocktail.photo = Data([1, 2, 3, 4])
+        let rows = [
+            DB.RecipeIngredient(position: 0, name: "Bourbon", amount: 2, unit: .part),
+            DB.RecipeIngredient(position: 1, name: "Lemon Juice", amount: 0.75, amountMax: 1, unit: .part, note: "fresh"),
+            DB.RecipeIngredient(position: 2, name: "Egg White", amount: 1, isOptional: true),
+            DB.RecipeIngredient(position: 3, name: "Lemon Peel", isGarnish: true),
+        ]
+        for row in rows {
+            context.insert(row)
+            row.cocktail = cocktail
+        }
+        rows[0].style = bourbon
+        try context.save()
+        return cocktail
+    }
+
+    func testRecordsLiveInTheRightZones() {
+        let id = UUID()
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .cocktail).recordName, id.uuidString, "The record name is the item's ID")
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .cocktail).zoneID.zoneName, "Library")
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .style).zoneID.zoneName, "Library")
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .menu).zoneID.zoneName, "Library")
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .bottle).zoneID.zoneName, "MyBar", "My Bar is kept apart, never shared")
+        XCTAssertEqual(CloudRecords.recordID(for: id, type: .cocktail, libraryOwner: "_friend").zoneID.ownerName, "_friend")
+    }
+
+    func testCocktailComesBackUnchanged() throws {
+        let sour = try makeSour(in: a)
+        let record = CloudRecords.record(for: sour, systemFields: nil)
+        XCTAssertEqual(record.recordType, "Cocktail")
+
+        XCTAssertTrue(try CloudRecords.apply(record, in: b), "Every link was found")
+        try b.save()
+
+        let copy = try XCTUnwrap(try cocktails(in: b).first)
+        XCTAssertEqual(copy.id, sour.id)
+        XCTAssertEqual(copy.name, "Test Sour")
+        XCTAssertEqual(copy.source, .website)
+        XCTAssertEqual(copy.method, sour.method)
+        XCTAssertTrue(copy.isFavorite)
+        XCTAssertEqual(copy.template, .daiquiri)
+        XCTAssertEqual(copy.originalIngredientsText, "2 oz bourbon")
+        XCTAssertEqual(copy.photo, Data([1, 2, 3, 4]))
+        XCTAssertEqual(copy.dateAdded, sour.dateAdded)
+        XCTAssertEqual(copy.baseStyle?.name, "Bourbon")
+        XCTAssertNil(copy.library)
+        XCTAssertEqual(copy.orderedIngredients.map(\.displayText), sour.orderedIngredients.map(\.displayText))
+        XCTAssertEqual(copy.orderedIngredients.map(\.id), sour.orderedIngredients.map(\.id))
+        XCTAssertEqual(copy.orderedIngredients.map(\.isGarnish), [false, false, false, true])
+        XCTAssertEqual(copy.orderedIngredients.map(\.isOptional), [false, false, true, false])
+        XCTAssertEqual(copy.orderedIngredients.map(\.note), [nil, "fresh", nil, nil])
+        XCTAssertEqual(copy.orderedIngredients.first?.style?.name, "Bourbon")
+    }
+
+    func testReceivingAChangeReplacesTheIngredientsInsteadOfAddingThem() throws {
+        let sour = try makeSour(in: a)
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        try b.save()
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        try b.save()
+        XCTAssertEqual(try cocktails(in: b).count, 1)
+        XCTAssertEqual(try b.fetchCount(FetchDescriptor<DB.RecipeIngredient>()), 4, "Receiving the same recipe twice doesn't double it")
+
+        // Remove the garnish on device A and send again.
+        let garnish = try XCTUnwrap(sour.orderedIngredients.last)
+        sour.ingredients?.removeAll { $0 === garnish }
+        a.delete(garnish)
+        sour.name = "Test Sour No. 2"
+        try a.save()
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        try b.save()
+        let copy = try XCTUnwrap(try cocktails(in: b).first)
+        XCTAssertEqual(copy.name, "Test Sour No. 2")
+        XCTAssertEqual(copy.orderedIngredients.map(\.name), ["Bourbon", "Lemon Juice", "Egg White"])
+        XCTAssertEqual(try b.fetchCount(FetchDescriptor<DB.RecipeIngredient>()), 3)
+    }
+
+    func testALinkThatHasntArrivedIsReportedAndFixedLater() throws {
+        let barrelGin = DB.SpiritStyle(name: "Barrel Gin", family: .gin)
+        a.insert(barrelGin)
+        let cocktail = DB.Cocktail(name: "Barrel Martini")
+        a.insert(cocktail)
+        cocktail.baseStyle = barrelGin
+        try a.save()
+
+        let record = CloudRecords.record(for: cocktail, systemFields: nil)
+        XCTAssertFalse(try CloudRecords.apply(record, in: b), "Device B doesn't have Barrel Gin yet")
+        try b.save()
+        XCTAssertNil(try cocktails(in: b).first?.baseStyle)
+
+        try CloudRecords.apply(CloudRecords.record(for: barrelGin, systemFields: nil), in: b)
+        XCTAssertTrue(try CloudRecords.apply(record, in: b))
+        try b.save()
+        XCTAssertEqual(try cocktails(in: b).first?.baseStyle?.name, "Barrel Gin")
+    }
+
+    func testSpiritTypeComesBackUnchanged() throws {
+        let barrelGin = DB.SpiritStyle(name: "Barrel Gin", family: .gin)
+        a.insert(barrelGin)
+        try a.save()
+        try CloudRecords.apply(CloudRecords.record(for: barrelGin, systemFields: nil), in: b)
+        try b.save()
+        let copy = try XCTUnwrap(try CloudRecords.findStyle(barrelGin.id, library: nil, in: b))
+        XCTAssertEqual(copy.name, "Barrel Gin")
+        XCTAssertEqual(copy.family, .gin)
+        XCTAssertFalse(copy.isBuiltIn)
+        XCTAssertEqual(copy.dateAdded, barrelGin.dateAdded)
+
+        // A built-in type is the same record on both devices: updating it doesn't add a second one.
+        let londonDry = try style("London Dry", in: a)
+        try CloudRecords.apply(CloudRecords.record(for: londonDry, systemFields: nil), in: b)
+        try b.save()
+        XCTAssertEqual(try b.fetch(FetchDescriptor<DB.SpiritStyle>()).filter { $0.name == "London Dry" }.count, 1)
+    }
+
+    func testMenuComesBackWithItsCocktailsInOrder() throws {
+        let first = DB.Cocktail(name: "Aviation")
+        let second = DB.Cocktail(name: "Negroni")
+        a.insert(first)
+        a.insert(second)
+        let menu = DB.Menu(name: "Friday Night")
+        menu.notes = "Bring ice"
+        a.insert(menu)
+        for (position, cocktail) in [second, first].enumerated() {
+            let entry = DB.MenuEntry(position: position)
+            a.insert(entry)
+            entry.menu = menu
+            entry.cocktail = cocktail
+        }
+        try a.save()
+
+        let menuRecord = CloudRecords.record(for: menu, systemFields: nil)
+        XCTAssertFalse(try CloudRecords.apply(menuRecord, in: b), "The cocktails haven't arrived yet")
+        try CloudRecords.apply(CloudRecords.record(for: first, systemFields: nil), in: b)
+        try CloudRecords.apply(CloudRecords.record(for: second, systemFields: nil), in: b)
+        XCTAssertTrue(try CloudRecords.apply(menuRecord, in: b))
+        try b.save()
+
+        let copy = try XCTUnwrap(try b.fetch(FetchDescriptor<DB.Menu>()).first)
+        XCTAssertEqual(copy.name, "Friday Night")
+        XCTAssertEqual(copy.notes, "Bring ice")
+        XCTAssertEqual(copy.dateCreated, menu.dateCreated)
+        XCTAssertEqual(copy.orderedEntries.compactMap { $0.cocktail?.name }, ["Negroni", "Aviation"])
+        XCTAssertEqual(try b.fetchCount(FetchDescriptor<DB.MenuEntry>()), 2)
+    }
+
+    func testBottleComesBackUnchanged() throws {
+        let bottle = DB.Bottle(brand: "Tanqueray", stock: .low, bottleCount: 2)
+        bottle.notes = "Gift"
+        bottle.isFavorite = true
+        bottle.photo = Data([9, 8, 7])
+        a.insert(bottle)
+        bottle.style = try style("London Dry", in: a)
+        try a.save()
+
+        let record = CloudRecords.record(for: bottle, systemFields: nil)
+        XCTAssertEqual(record.recordID.zoneID.zoneName, "MyBar")
+        XCTAssertTrue(try CloudRecords.apply(record, in: b))
+        try b.save()
+
+        let copy = try XCTUnwrap(try b.fetch(FetchDescriptor<DB.Bottle>()).first)
+        XCTAssertEqual(copy.id, bottle.id)
+        XCTAssertEqual(copy.brand, "Tanqueray")
+        XCTAssertEqual(copy.stock, .low)
+        XCTAssertEqual(copy.bottleCount, 2)
+        XCTAssertEqual(copy.notes, "Gift")
+        XCTAssertTrue(copy.isFavorite)
+        XCTAssertEqual(copy.photo, Data([9, 8, 7]))
+        XCTAssertEqual(copy.style?.name, "London Dry")
+    }
+
+    func testRemovingAPhotoIsSentToo() throws {
+        let sour = try makeSour(in: a)
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        sour.photo = nil
+        try a.save()
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        try b.save()
+        XCTAssertNil(try cocktails(in: b).first?.photo)
+    }
+
+    func testDeletedRecordsRemoveTheItemAndItsRows() throws {
+        let sour = try makeSour(in: a)
+        try CloudRecords.apply(CloudRecords.record(for: sour, systemFields: nil), in: b)
+        try b.save()
+
+        try CloudRecords.deleteItem(type: .cocktail, id: sour.id, in: b)
+        try b.save()
+        XCTAssertEqual(try b.fetchCount(FetchDescriptor<DB.Cocktail>()), 0)
+        XCTAssertEqual(try b.fetchCount(FetchDescriptor<DB.RecipeIngredient>()), 0)
+
+        // Deleting something that isn't here does nothing.
+        try CloudRecords.deleteItem(type: .menu, id: UUID(), in: b)
+    }
+
+    func testASharedLibrarysRecipesStaySeparateFromYourOwn() throws {
+        try ModelSeeder.seedBuiltIns(context: a, defaults: nil)
+        try ModelSeeder.seedBuiltIns(context: b, defaults: nil)
+        let theirNegroni = try XCTUnwrap(try cocktails(in: a).first { $0.name == "Negroni" })
+        theirNegroni.method = "Their way"
+        try a.save()
+
+        let library = DB.Library(name: "Friend's Library", ownerName: "Friend", zoneName: "Library", zoneOwnerName: "_friend")
+        b.insert(library)
+        let record = CloudRecords.record(for: theirNegroni, systemFields: nil, libraryOwner: "_friend")
+        try CloudRecords.apply(record, in: b, library: library)
+        try b.save()
+
+        let negronis = try cocktails(in: b).filter { $0.name == "Negroni" }
+        XCTAssertEqual(negronis.count, 2, "Same ID, but one is yours and one is theirs")
+        let mine = try XCTUnwrap(negronis.first { $0.library == nil })
+        let theirs = try XCTUnwrap(negronis.first { $0.library != nil })
+        XCTAssertNotEqual(mine.method, "Their way", "Your recipe isn't changed by theirs")
+        XCTAssertEqual(theirs.method, "Their way")
+        XCTAssertNil(theirs.baseStyle, "Their types come with their library, not from yours")
+    }
+
+    func testSavedSystemFieldsAreReused() throws {
+        let id = CloudRecords.recordID(for: UUID(), type: .cocktail)
+        let original = CKRecord(recordType: "Cocktail", recordID: id)
+        let data = CloudSystemFields.encode(original)
+
+        let decoded = try XCTUnwrap(CloudSystemFields.decode(data))
+        XCTAssertEqual(decoded.recordID, id)
+        XCTAssertEqual(decoded.recordType, "Cocktail")
+        XCTAssertEqual(CloudRecords.blankRecord(type: .cocktail, id: id, systemFields: data).recordID, id)
+
+        // Saved fields for a different record are ignored.
+        let otherID = CloudRecords.recordID(for: UUID(), type: .cocktail)
+        XCTAssertEqual(CloudRecords.blankRecord(type: .cocktail, id: otherID, systemFields: data).recordID, otherID)
+        XCTAssertNil(CloudSystemFields.decode(Data([0, 1, 2])), "Damaged data is ignored")
+    }
+}
+
+/// What gets sent to iCloud, what arrives, and how disagreements settle (sync and sharing, step 2b).
+/// Two in-memory databases stand in for two devices; records are passed between them by hand.
+final class CloudSyncLedgerTests: XCTestCase {
+    private var containerA: ModelContainer!
+    private var containerB: ModelContainer!
+
+    override func setUpWithError() throws {
+        containerA = try CocktailModelContainer.make(inMemory: true)
+        containerB = try CocktailModelContainer.make(inMemory: true)
+    }
+
+    override func tearDownWithError() throws {
+        containerA = nil
+        containerB = nil
+    }
+
+    // MARK: Helpers
+
+    /// Sends everything waiting on a device, as iCloud would accept it, and returns what was sent.
+    @MainActor
+    @discardableResult
+    private func sendAll(_ ledger: CloudSyncLedger) throws -> [CKRecord] {
+        let changes = try ledger.localChanges()
+        let records = try changes.saves.compactMap { try ledger.record(for: $0) }
+        for record in records {
+            try ledger.didSave(record)
+        }
+        for recordID in changes.deletes {
+            try ledger.didDelete(recordID)
+        }
+        return records
+    }
+
+    /// A user recipe with a user type, so the test controls every ID.
+    @MainActor
+    private func addRecipe(_ name: String, in container: ModelContainer) throws -> (cocktail: UUID, style: UUID) {
+        let context = ModelContext(container)
+        let style = DB.SpiritStyle(name: "Barrel Gin", family: .gin)
+        context.insert(style)
+        let cocktail = DB.Cocktail(name: name, method: "Stir")
+        context.insert(cocktail)
+        cocktail.baseStyle = style
+        let ingredient = DB.RecipeIngredient(position: 0, name: "Barrel Gin", amount: 2, unit: .part)
+        context.insert(ingredient)
+        ingredient.cocktail = cocktail
+        try context.save()
+        return (cocktail.id, style.id)
+    }
+
+    private func cocktail(_ id: UUID, in container: ModelContainer) throws -> DB.Cocktail? {
+        try CloudRecords.findCocktail(id, library: nil, in: ModelContext(container))
+    }
+
+    private func recordID(_ id: UUID, _ type: CloudRecordType) -> CKRecord.ID {
+        CloudRecords.recordID(for: id, type: type)
+    }
+
+    // MARK: Sending
+
+    @MainActor
+    func testFirstCheckQueuesEverythingUntilItIsSent() throws {
+        let context = ModelContext(containerA)
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        context.insert(DB.Bottle(brand: "Tanqueray"))
+        try context.save()
+        let ledger = CloudSyncLedger(container: containerA)
+
+        let first = try ledger.localChanges()
+        XCTAssertEqual(first.saves.count, SpiritTaxonomy.builtInStyles.count + SeedData.classics.count + 1)
+        XCTAssertEqual(first.deletes, [])
+        XCTAssertEqual(try ledger.localChanges().saves.count, first.saves.count, "Still waiting until iCloud has it")
+        XCTAssertEqual(Set(first.saves.map(\.zoneID.zoneName)), ["Library", "MyBar"])
+
+        try sendAll(ledger)
+        XCTAssertTrue(try ledger.localChanges().isEmpty, "Nothing left to send")
+    }
+
+    @MainActor
+    func testChangesToARecipeOrItsIngredientsAreSent() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        try sendAll(ledger)
+
+        let context = ModelContext(containerA)
+        let cocktail = try XCTUnwrap(try CloudRecords.findCocktail(ids.cocktail, library: nil, in: context))
+        cocktail.name = "Barrel Martini No. 2"
+        try context.save()
+        XCTAssertEqual(try ledger.localChanges(changed: [cocktail.persistentModelID]).saves, [recordID(ids.cocktail, .cocktail)])
+        let record = try XCTUnwrap(try ledger.record(for: recordID(ids.cocktail, .cocktail)))
+        XCTAssertEqual(record["name"] as? String, "Barrel Martini No. 2")
+        try ledger.didSave(record)
+
+        // Changing only an ingredient sends its recipe.
+        let ingredient = try XCTUnwrap(cocktail.ingredients?.first)
+        ingredient.amount = 3
+        try context.save()
+        XCTAssertEqual(try ledger.localChanges(changed: [ingredient.persistentModelID]).saves, [recordID(ids.cocktail, .cocktail)])
+    }
+
+    @MainActor
+    func testDeletionsAreSentOnlyForItemsICloudHas() throws {
+        let sent = try addRecipe("Sent Sour", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        try sendAll(ledger)
+        let unsent = try addRecipe("Unsent Sour", in: containerA)
+        _ = try ledger.localChanges()
+
+        let context = ModelContext(containerA)
+        for id in [sent.cocktail, unsent.cocktail] {
+            context.delete(try XCTUnwrap(try CloudRecords.findCocktail(id, library: nil, in: context)))
+        }
+        try context.save()
+
+        let changes = try ledger.localChanges()
+        XCTAssertEqual(changes.deletes, [recordID(sent.cocktail, .cocktail)], "The unsent recipe never reached iCloud")
+        XCTAssertFalse(changes.saves.contains(recordID(unsent.cocktail, .cocktail)))
+        try ledger.didDelete(recordID(sent.cocktail, .cocktail))
+        XCTAssertEqual(try ledger.localChanges().deletes, [])
+    }
+
+    @MainActor
+    func testSentRecordsKeepTheirICloudDetails() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        let id = recordID(ids.cocktail, .cocktail)
+        _ = try ledger.localChanges()
+        XCTAssertEqual(try ledger.bookkeeping(for: id), .init(needsUpload: true, hasSystemFields: false))
+        try sendAll(ledger)
+        XCTAssertEqual(try ledger.bookkeeping(for: id), .init(needsUpload: false, hasSystemFields: true))
+        XCTAssertEqual(try ledger.record(for: id)?.recordID, id)
+        XCTAssertNil(try ledger.record(for: recordID(UUID(), .cocktail)), "Nothing to send for an unknown item")
+    }
+
+    // MARK: Receiving
+
+    @MainActor
+    func testRecordsFromAnotherDeviceArriveAndArentSentBack() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let records = try sendAll(CloudSyncLedger(container: containerA))
+        let ledgerB = CloudSyncLedger(container: containerB)
+
+        // The cocktail comes before its type, as can happen; the type is put first.
+        try ledgerB.applyFetched(modifications: records.reversed(), deletions: [])
+        let copy = try XCTUnwrap(try cocktail(ids.cocktail, in: containerB))
+        XCTAssertEqual(copy.name, "Barrel Martini")
+        XCTAssertEqual(copy.baseStyle?.name, "Barrel Gin")
+        XCTAssertEqual(copy.orderedIngredients.map(\.displayText), ["2 parts Barrel Gin"])
+        XCTAssertTrue(try ledgerB.localChanges().isEmpty, "What arrived from iCloud isn't sent back")
+
+        try ledgerB.applyFetched(modifications: [], deletions: [(recordID: recordID(ids.cocktail, .cocktail), recordType: "Cocktail")])
+        XCTAssertNil(try cocktail(ids.cocktail, in: containerB), "Deleted on the other device")
+        XCTAssertNil(try ledgerB.bookkeeping(for: recordID(ids.cocktail, .cocktail)))
+    }
+
+    @MainActor
+    func testALinkThatArrivesLaterIsFilledIn() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let records = try sendAll(CloudSyncLedger(container: containerA))
+        let cocktailRecord = try XCTUnwrap(records.first { $0.recordType == "Cocktail" })
+        let styleRecord = try XCTUnwrap(records.first { $0.recordType == "SpiritStyle" })
+        let ledgerB = CloudSyncLedger(container: containerB)
+
+        try ledgerB.applyFetched(modifications: [cocktailRecord], deletions: [])
+        XCTAssertNil(try cocktail(ids.cocktail, in: containerB)?.baseStyle)
+        XCTAssertEqual(ledgerB.waiting.count, 1)
+
+        try ledgerB.applyFetched(modifications: [styleRecord], deletions: [])
+        XCTAssertEqual(try cocktail(ids.cocktail, in: containerB)?.baseStyle?.name, "Barrel Gin")
+        XCTAssertTrue(ledgerB.waiting.isEmpty)
+    }
+
+    @MainActor
+    func testAnIncomingChangeDoesntOverwriteOneWaitingToBeSent() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledgerA = CloudSyncLedger(container: containerA)
+        let ledgerB = CloudSyncLedger(container: containerB)
+        try ledgerB.applyFetched(modifications: try sendAll(ledgerA), deletions: [])
+
+        // Device B renames it but hasn't sent yet; device A's rename arrives.
+        let contextB = ModelContext(containerB)
+        let copy = try XCTUnwrap(try CloudRecords.findCocktail(ids.cocktail, library: nil, in: contextB))
+        copy.name = "B's Martini"
+        try contextB.save()
+        _ = try ledgerB.localChanges(changed: [copy.persistentModelID])
+
+        let contextA = ModelContext(containerA)
+        try XCTUnwrap(try CloudRecords.findCocktail(ids.cocktail, library: nil, in: contextA)).name = "A's Martini"
+        try contextA.save()
+        let fromA = try XCTUnwrap(try ledgerA.record(for: recordID(ids.cocktail, .cocktail)))
+        try ledgerB.applyFetched(modifications: [fromA], deletions: [])
+
+        XCTAssertEqual(try cocktail(ids.cocktail, in: containerB)?.name, "B's Martini")
+        XCTAssertEqual(try ledgerB.localChanges().saves, [recordID(ids.cocktail, .cocktail)], "B's change is still sent")
+    }
+
+    @MainActor
+    func testTheLibrarysShareRecordIsLeftAlone() throws {
+        let ledger = CloudSyncLedger(container: containerA)
+        let share = CKShare(recordZoneID: CloudSchema.libraryZoneID())
+        try ledger.applyFetched(modifications: [share], deletions: [])
+        XCTAssertNil(try ledger.bookkeeping(for: share.recordID), "The share isn't one of the app's items")
+        XCTAssertTrue(try ledger.localChanges().isEmpty, "So it's never deleted as a missing item")
+        try ledger.applyFetched(modifications: [], deletions: [(recordID: share.recordID, recordType: "cloudkit.share")])
+    }
+
+    // MARK: Disagreements
+
+    @MainActor
+    func testABuiltInNewHereTakesTheVersionAlreadyInICloud() throws {
+        // Device A edited its Negroni and sent it; device B is new and has the original.
+        let contextA = ModelContext(containerA)
+        try ModelSeeder.seedBuiltIns(context: contextA, defaults: nil)
+        let negroniA = try XCTUnwrap(try contextA.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == "Negroni" })
+        negroniA.method = "Our house method"
+        try contextA.save()
+        let ledgerA = CloudSyncLedger(container: containerA)
+        try sendAll(ledgerA)
+        let inICloud = try XCTUnwrap(try ledgerA.record(for: recordID(negroniA.id, .cocktail)))
+
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        let ledgerB = CloudSyncLedger(container: containerB)
+        _ = try ledgerB.localChanges()
+        let fromB = try XCTUnwrap(try ledgerB.record(for: recordID(negroniA.id, .cocktail)))
+
+        let error = CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: inICloud])
+        XCTAssertEqual(try ledgerB.resolveFailedSave(fromB, error: error), .drop)
+        XCTAssertEqual(try cocktail(negroniA.id, in: containerB)?.method, "Our house method")
+        XCTAssertEqual(try ledgerB.bookkeeping(for: recordID(negroniA.id, .cocktail)), .init(needsUpload: false, hasSystemFields: true))
+    }
+
+    @MainActor
+    func testAnEditOnBothDevicesSendsThisDevicesVersionAgain() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        let records = try sendAll(ledger)
+        let id = recordID(ids.cocktail, .cocktail)
+        let server = try XCTUnwrap(records.first { $0.recordID == id })
+
+        let context = ModelContext(containerA)
+        try XCTUnwrap(try CloudRecords.findCocktail(ids.cocktail, library: nil, in: context)).name = "Mine"
+        try context.save()
+        let mine = try XCTUnwrap(try ledger.record(for: id))
+        let error = CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: server])
+        XCTAssertEqual(try ledger.resolveFailedSave(mine, error: error), .resend)
+        XCTAssertEqual(try ledger.record(for: id)?["name"] as? String, "Mine", "This device's version goes again")
+    }
+
+    @MainActor
+    func testOtherFailures() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        let record = try XCTUnwrap(try sendAll(ledger).first { $0.recordType == "Cocktail" })
+        let id = record.recordID
+
+        XCTAssertEqual(try ledger.resolveFailedSave(record, error: CKError(.zoneNotFound)), .createZoneAndResend)
+        XCTAssertEqual(try ledger.resolveFailedSave(record, error: CKError(.networkFailure)), .wait)
+        XCTAssertEqual(try ledger.resolveFailedSave(record, error: CKError(.unknownItem)), .resend)
+        XCTAssertEqual(try ledger.bookkeeping(for: id)?.hasSystemFields, false, "Sent again as a new record")
+        XCTAssertNotNil(try cocktail(ids.cocktail, in: containerA))
+    }
+
+    // MARK: Resets
+
+    @MainActor
+    func testADeletedZoneAndSigningOutSendEverythingAgain() throws {
+        _ = try addRecipe("Barrel Martini", in: containerA)
+        let context = ModelContext(containerA)
+        context.insert(DB.Bottle(brand: "Tanqueray"))
+        try context.save()
+        let ledger = CloudSyncLedger(container: containerA)
+        try sendAll(ledger)
+
+        try ledger.forgetZone("Library")
+        let afterZone = try ledger.localChanges()
+        XCTAssertEqual(afterZone.saves.count, 2, "The recipe and its type; My Bar's zone is fine")
+        XCTAssertEqual(Set(afterZone.saves.map(\.zoneID.zoneName)), ["Library"])
+        try sendAll(ledger)
+
+        try ledger.resetAll()
+        XCTAssertEqual(try ledger.localChanges().saves.count, 3, "Everything goes again after signing back in")
+        XCTAssertEqual(try ModelContext(containerA).fetchCount(FetchDescriptor<DB.Cocktail>()), 1, "Signing out keeps your data")
+    }
+}
+
+/// What Settings says about iCloud sync (sync and sharing, step 2c).
+final class CloudSyncStatusTests: XCTestCase {
+    func testTitlesAndDetails() {
+        let now = Date()
+        XCTAssertEqual(CloudSyncState.upToDate(now).title, "Up to date")
+        XCTAssertEqual(CloudSyncState.upToDate(now.addingTimeInterval(-10)).detail(now: now), "Last synced just now")
+        XCTAssertTrue(CloudSyncState.upToDate(now.addingTimeInterval(-7200)).detail(now: now)?.hasPrefix("Last synced 2 hours") ?? false)
+        XCTAssertEqual(CloudSyncState.syncing.title, "Syncing…")
+        XCTAssertNil(CloudSyncState.syncing.detail())
+        XCTAssertEqual(CloudSyncState.notSignedIn.title, "Not signed in to iCloud")
+        XCTAssertTrue(CloudSyncState.notSignedIn.detail()?.contains("stays on this device") ?? false)
+        XCTAssertEqual(CloudSyncState.problem("No connection").detail(), "No connection")
+        XCTAssertEqual(CloudSyncState.off.title, "Off")
+    }
+
+    func testSyncNowIsOfferedOnlyWhenItCanHelp() {
+        XCTAssertTrue(CloudSyncState.upToDate(Date()).canSyncNow)
+        XCTAssertTrue(CloudSyncState.problem("x").canSyncNow)
+        XCTAssertFalse(CloudSyncState.syncing.canSyncNow)
+        XCTAssertFalse(CloudSyncState.notSignedIn.canSyncNow)
+        XCTAssertFalse(CloudSyncState.off.canSyncNow)
+    }
+
+    func testErrorMessages() {
+        XCTAssertTrue(CloudSync.message(for: CKError(.networkUnavailable)).hasPrefix("No internet connection"))
+        XCTAssertTrue(CloudSync.message(for: CKError(.quotaExceeded)).hasPrefix("Your iCloud storage is full"))
+        XCTAssertTrue(CloudSync.message(for: CKError(.zoneBusy)).hasPrefix("iCloud is busy"))
+    }
+}
+
+/// Part size follows you between devices through iCloud key-value storage (sync and sharing, step 2c).
+/// Two UserDefaults suites stand in for this device and iCloud.
+final class SettingsSyncTests: XCTestCase {
+    private var local: UserDefaults!
+    private var cloud: UserDefaults!
+    private var suites: [String] = []
+
+    override func setUpWithError() throws {
+        suites = ["SettingsSyncLocal-\(UUID().uuidString)", "SettingsSyncCloud-\(UUID().uuidString)"]
+        local = UserDefaults(suiteName: suites[0])
+        cloud = UserDefaults(suiteName: suites[1])
+    }
+
+    override func tearDownWithError() throws {
+        suites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) }
+        local = nil
+        cloud = nil
+    }
+
+    @MainActor
+    func testAtLaunchICloudsValueWins() {
+        local.set(PartSize.oneOunce.rawValue, forKey: PartSize.storageKey)
+        cloud.set(PartSize.thirtyMillilitres.rawValue, forKey: PartSize.storageKey)
+        SettingsSync(local: local, cloud: cloud).mergeAtLaunch()
+        XCTAssertEqual(local.string(forKey: PartSize.storageKey), "30ml", "Set on another device")
+    }
+
+    @MainActor
+    func testAtLaunchThisDevicesValueGoesUpWhenICloudHasNone() {
+        local.set(PartSize.twoOunces.rawValue, forKey: PartSize.storageKey)
+        SettingsSync(local: local, cloud: cloud).mergeAtLaunch()
+        XCTAssertEqual(cloud.string(forKey: PartSize.storageKey), "2oz")
+    }
+
+    @MainActor
+    func testChangesGoBothWays() {
+        let sync = SettingsSync(local: local, cloud: cloud)
+        local.set(PartSize.oneAndAHalfOunces.rawValue, forKey: PartSize.storageKey)
+        sync.localDidChange()
+        XCTAssertEqual(cloud.string(forKey: PartSize.storageKey), "1.5oz")
+
+        cloud.set(PartSize.fiftyMillilitres.rawValue, forKey: PartSize.storageKey)
+        sync.cloudDidChange(keys: [PartSize.storageKey])
+        XCTAssertEqual(local.string(forKey: PartSize.storageKey), "50ml")
+
+        cloud.removeObject(forKey: PartSize.storageKey)
+        sync.cloudDidChange(keys: nil)
+        XCTAssertNil(local.string(forKey: PartSize.storageKey), "Cleared on another device")
+    }
+
+    @MainActor
+    func testOnlyListedSettingsAreCopied() {
+        let sync = SettingsSync(local: local, cloud: cloud)
+        local.set("something", forKey: "SomeOtherSetting")
+        sync.localDidChange()
+        XCTAssertNil(cloud.object(forKey: "SomeOtherSetting"))
+        cloud.set("else", forKey: "AnotherSetting")
+        sync.cloudDidChange(keys: ["AnotherSetting"])
+        XCTAssertNil(local.object(forKey: "AnotherSetting"))
+    }
+}
+
+/// Sharing My Library as a whole (sync and sharing, step 3).
+final class LibrarySharingTests: XCTestCase {
+    func testTheWholeLibraryZoneIsShared() {
+        XCTAssertEqual(LibrarySharing.shareRecordID.recordName, CKRecordNameZoneWideShare)
+        XCTAssertEqual(LibrarySharing.shareRecordID.zoneID.zoneName, "Library", "My Bar's zone is never shared")
+    }
+
+    func testOnlyPeopleYouInviteCanOpenIt() {
+        let share = CKShare(recordZoneID: CloudSchema.libraryZoneID())
+        share.publicPermission = .readOnly
+        LibrarySharing.configure(share)
+        XCTAssertEqual(share.publicPermission, CKShare.ParticipantPermission.none, "No public link")
+        XCTAssertEqual(share[CKShare.SystemFieldKey.title] as? String, "Cocktail Library")
+        XCTAssertEqual(LibrarySharing.participantCount(of: share), 0, "You don't count")
+    }
+
+    func testSummary() {
+        XCTAssertEqual(LibrarySharing.summary(participantCount: nil), "Not shared")
+        XCTAssertEqual(LibrarySharing.summary(participantCount: 0), "No one invited yet")
+        XCTAssertEqual(LibrarySharing.summary(participantCount: 1), "Shared with 1 person")
+        XCTAssertEqual(LibrarySharing.summary(participantCount: 3), "Shared with 3 people")
+    }
+
+    func testSharingNeedsICloudSync() {
+        XCTAssertTrue(CloudSyncState.upToDate(Date()).canShare)
+        XCTAssertTrue(CloudSyncState.syncing.canShare)
+        XCTAssertFalse(CloudSyncState.notSignedIn.canShare)
+        XCTAssertFalse(CloudSyncState.off.canShare)
+    }
+}
+
+/// Libraries other people share with you: kept apart from yours, edited only when allowed, and removed
+/// when sharing stops (sync and sharing, step 4). Device A is the owner; device B was invited.
+final class SharedLibrarySyncTests: XCTestCase {
+    private var containerA: ModelContainer!
+    private var containerB: ModelContainer!
+    /// The owner's Library zone as device B sees it in its shared database.
+    private let ownerZone = CKRecordZone.ID(zoneName: "Library", ownerName: "_owner")
+
+    override func setUpWithError() throws {
+        containerA = try CocktailModelContainer.make(inMemory: true)
+        containerB = try CocktailModelContainer.make(inMemory: true)
+    }
+
+    override func tearDownWithError() throws {
+        containerA = nil
+        containerB = nil
+    }
+
+    // MARK: Helpers
+
+    /// Device A's library as records in the owner's zone, as device B fetches them.
+    @MainActor
+    private func ownerRecords() throws -> [CKRecord] {
+        let context = ModelContext(containerA)
+        var records: [CKRecord] = []
+        records += try context.fetch(FetchDescriptor<DB.SpiritStyle>()).map { CloudRecords.record(for: $0, systemFields: nil, libraryOwner: "_owner") }
+        records += try context.fetch(FetchDescriptor<DB.Cocktail>()).map { CloudRecords.record(for: $0, systemFields: nil, libraryOwner: "_owner") }
+        records += try context.fetch(FetchDescriptor<DB.Menu>()).map { CloudRecords.record(for: $0, systemFields: nil, libraryOwner: "_owner") }
+        return records
+    }
+
+    /// Both devices have the built-ins; the owner changed their Negroni. Device B accepts and receives A's library.
+    @MainActor
+    private func shareAToB(canEdit: Bool) throws -> CloudSyncLedger {
+        let contextA = ModelContext(containerA)
+        try ModelSeeder.seedBuiltIns(context: contextA, defaults: nil)
+        try XCTUnwrap(try contextA.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == "Negroni" }).method = "Owner's way"
+        try contextA.save()
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+
+        let ledgerB = CloudSyncLedger(container: containerB)
+        try ledgerB.libraryAccepted(zoneID: ownerZone, ownerName: "Bill", canEdit: canEdit)
+        try ledgerB.applyFetched(modifications: try ownerRecords(), deletions: [])
+        return ledgerB
+    }
+
+    private func sharedLibrary(in container: ModelContainer) throws -> DB.Library? {
+        try ModelContext(container).fetch(FetchDescriptor<DB.Library>()).first
+    }
+
+    private func negronis(in container: ModelContainer) throws -> [DB.Cocktail] {
+        try ModelContext(container).fetch(FetchDescriptor<DB.Cocktail>()).filter { $0.name == "Negroni" }
+    }
+
+    private func sharedNegroniID() -> CKRecord.ID {
+        CKRecord.ID(recordName: BuiltInID.cocktail(named: "Negroni").uuidString, zoneID: ownerZone)
+    }
+
+    // MARK: Arriving
+
+    @MainActor
+    func testASharedLibraryArrivesApartFromYours() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+
+        let library = try XCTUnwrap(try sharedLibrary(in: containerB))
+        XCTAssertEqual(library.name, "Bill's Library")
+        XCTAssertFalse(library.canEdit)
+        XCTAssertEqual(library.cocktails?.count, SeedData.classics.count)
+        XCTAssertEqual(library.styles?.count, SpiritTaxonomy.builtInStyles.count)
+
+        let both = try negronis(in: containerB)
+        XCTAssertEqual(both.count, 2)
+        XCTAssertNotEqual(both.first { $0.library == nil }?.method, "Owner's way", "Your Negroni is untouched")
+        XCTAssertEqual(both.first { $0.library != nil }?.method, "Owner's way")
+        XCTAssertEqual(both.first { $0.library != nil }?.baseStyle?.library?.name, "Bill's Library", "Linked to the owner's types")
+
+        // Your lists and stores only show My Library.
+        let contextB = ModelContext(containerB)
+        XCTAssertEqual(try StyleStore(context: contextB).allStyles().count, SpiritTaxonomy.builtInStyles.count)
+        XCTAssertEqual(try CocktailStore(context: contextB).cocktails().count, SeedData.classics.count)
+        XCTAssertNil(try StyleStore(context: contextB).style(named: "London Dry")?.library)
+
+        // Nothing of theirs is sent as yours, and nothing is sent back to them unchanged.
+        let mine = try ledgerB.localChanges(scope: .private)
+        XCTAssertEqual(mine.saves.count, SpiritTaxonomy.builtInStyles.count + SeedData.classics.count)
+        XCTAssertTrue(mine.saves.allSatisfy { $0.zoneID.ownerName == CKCurrentUserDefaultName })
+        XCTAssertTrue(try ledgerB.localChanges(scope: .shared).isEmpty)
+    }
+
+    @MainActor
+    func testStartingUpDoesntTouchASharedLibrary() throws {
+        _ = try shareAToB(canEdit: true)
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        XCTAssertEqual(try sharedLibrary(in: containerB)?.cocktails?.count, SeedData.classics.count)
+        XCTAssertEqual(try negronis(in: containerB).count, 2, "No built-ins added to or removed from theirs")
+    }
+
+    // MARK: Editing
+
+    @MainActor
+    func testViewOnlyChangesAreNotSent() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+        let context = ModelContext(containerB)
+        let theirs = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == "Negroni" && $0.library != nil })
+        theirs.method = "Changed"
+        try context.save()
+        XCTAssertTrue(try ledgerB.localChanges(changed: [theirs.persistentModelID], scope: .shared).isEmpty)
+        XCTAssertNil(try ledgerB.record(for: sharedNegroniID()), "Nothing to send to a view-only library")
+    }
+
+    @MainActor
+    func testEditsAreSentToTheOwnerWhenAllowed() throws {
+        let ledgerB = try shareAToB(canEdit: true)
+        let context = ModelContext(containerB)
+        let theirs = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == "Negroni" && $0.library != nil })
+        theirs.method = "Guest's way"
+        try context.save()
+
+        let changes = try ledgerB.localChanges(changed: [theirs.persistentModelID], scope: .shared)
+        XCTAssertEqual(changes.saves, [sharedNegroniID()])
+        let record = try XCTUnwrap(try ledgerB.record(for: sharedNegroniID()))
+        XCTAssertEqual(record.recordID.zoneID.ownerName, "_owner", "Sent to the owner's library")
+        XCTAssertEqual(record["method"] as? String, "Guest's way")
+        XCTAssertFalse(try ledgerB.localChanges(scope: .private).saves.contains { $0.zoneID.ownerName == "_owner" })
+
+        // A recipe added to their library goes there too.
+        let library = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Library>()).first)
+        let added = DB.Cocktail(name: "Guest Sour")
+        context.insert(added)
+        added.library = library
+        try context.save()
+        XCTAssertTrue(try ledgerB.localChanges(changed: [added.persistentModelID], scope: .shared).saves
+            .contains(CKRecord.ID(recordName: added.id.uuidString, zoneID: ownerZone)))
+    }
+
+    @MainActor
+    func testLosingEditPermissionMakesItViewOnly() throws {
+        let ledgerB = try shareAToB(canEdit: true)
+        let context = ModelContext(containerB)
+        let theirs = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == "Negroni" && $0.library != nil })
+        theirs.method = "Guest's way"
+        try context.save()
+        _ = try ledgerB.localChanges(changed: [theirs.persistentModelID], scope: .shared)
+        let record = try XCTUnwrap(try ledgerB.record(for: sharedNegroniID()))
+
+        XCTAssertEqual(try ledgerB.resolveFailedSave(record, error: CKError(.permissionFailure)), .nowViewOnly)
+        XCTAssertEqual(try sharedLibrary(in: containerB)?.canEdit, false)
+        XCTAssertTrue(try ledgerB.localChanges(scope: .shared).isEmpty)
+    }
+
+    // MARK: Owner's changes and removal
+
+    @MainActor
+    func testTheOwnersDeletionsArrive() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+        try ledgerB.applyFetched(modifications: [], deletions: [(recordID: sharedNegroniID(), recordType: "Cocktail")])
+        let remaining = try negronis(in: containerB)
+        XCTAssertEqual(remaining.count, 1)
+        XCTAssertNil(remaining.first?.library, "Only theirs was deleted")
+    }
+
+    @MainActor
+    func testStoppingSharingRemovesTheLibraryAndKeepsYours() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+        try ledgerB.removeLibrary(zoneID: ownerZone)
+        XCTAssertNil(try sharedLibrary(in: containerB))
+        XCTAssertEqual(try ModelContext(containerB).fetchCount(FetchDescriptor<DB.Cocktail>()), SeedData.classics.count)
+        XCTAssertNil(try ledgerB.bookkeeping(for: sharedNegroniID()))
+    }
+
+    @MainActor
+    func testRemovingALibraryGivesItsNameForTheNotice() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+        XCTAssertEqual(try ledgerB.removeLibrary(zoneID: ownerZone), "Bill's Library")
+        XCTAssertNil(try ledgerB.removeLibrary(zoneID: ownerZone), "Already gone: nothing to tell")
+    }
+
+    @MainActor
+    func testAMissingSharedZoneMeansTheLibraryIsGone() throws {
+        let ledgerB = try shareAToB(canEdit: true)
+        let record = CloudRecords.record(for: try XCTUnwrap(try negronis(in: containerB).first { $0.library != nil }),
+                                         systemFields: nil, libraryOwner: "_owner")
+        XCTAssertEqual(try ledgerB.resolveFailedSave(record, error: CKError(.zoneNotFound)), .libraryRemoved)
+        XCTAssertNil(try sharedLibrary(in: containerB))
+    }
+
+    @MainActor
+    func testSigningOutRemovesSharedLibrariesOnly() throws {
+        let ledgerB = try shareAToB(canEdit: false)
+        try ledgerB.resetAll(scope: .shared)
+        XCTAssertNil(try sharedLibrary(in: containerB))
+        XCTAssertEqual(try negronis(in: containerB).count, 1, "Your own collection stays")
+    }
+
+    @MainActor
+    func testAShareRecordAloneCreatesTheLibrary() throws {
+        let ledgerB = CloudSyncLedger(container: containerB)
+        try ledgerB.applyFetched(modifications: [CKShare(recordZoneID: ownerZone)], deletions: [])
+        let library = try XCTUnwrap(try sharedLibrary(in: containerB))
+        XCTAssertEqual(library.zoneOwnerName, "_owner")
+        XCTAssertEqual(library.zoneName, "Library")
+        // Whether you can edit comes from your place in the share. A share made in a test has no invited
+        // participant (its creator counts as you, with full access), so that part is checked on devices.
+    }
+
+    // MARK: Names
+
+    func testLibraryNames() {
+        XCTAssertEqual(CloudSyncLedger.libraryName(ownerName: "Bill"), "Bill's Library")
+        XCTAssertEqual(CloudSyncLedger.libraryName(ownerName: "James"), "James' Library")
+        XCTAssertEqual(CloudSyncLedger.libraryName(ownerName: nil), "Shared Library")
+        XCTAssertEqual(CloudSyncLedger.libraryName(ownerName: "  "), "Shared Library")
+        XCTAssertEqual(SharedLibraryRow.detail(canEdit: true, cocktailCount: 42), "Can edit · 42 cocktails")
+        XCTAssertEqual(SharedLibraryRow.detail(canEdit: false, cocktailCount: 1), "View only · 1 cocktail")
+    }
+}
+
+/// Copying a recipe from a library shared with you into My Library (sync and sharing, step 4b).
+final class CopyToMyLibraryTests: StoreTestCase {
+    @MainActor
+    private func sharedSour() throws -> DB.Cocktail {
+        let library = AppStartup.addSampleSharedLibrary(to: context)
+        return try XCTUnwrap(library.cocktails?.first { $0.name == "Shared Sour" })
+    }
+
+    @MainActor
+    func testACopyIsYoursAndUsesYourTypes() throws {
+        let original = try sharedSour()
+        let copy = try CocktailStore(context: context).copyToMyLibrary(original)
+
+        XCTAssertNil(copy.library, "The copy is in My Library")
+        XCTAssertNotEqual(copy.id, original.id)
+        XCTAssertEqual(copy.name, "Shared Sour")
+        XCTAssertEqual(copy.method, original.method)
+        XCTAssertEqual(copy.template, .daiquiri)
+        XCTAssertFalse(copy.isFavorite)
+        XCTAssertEqual(copy.orderedIngredients.map(\.displayText), original.orderedIngredients.map(\.displayText))
+        XCTAssertNil(copy.baseStyle?.library, "Linked to your London Dry, not theirs")
+        XCTAssertEqual(copy.baseStyle?.name, "London Dry")
+        XCTAssertNil(copy.orderedIngredients.first?.style?.library)
+
+        XCTAssertNotNil(original.library, "The original stays in their library")
+        XCTAssertTrue(try CocktailStore(context: context).cocktails().contains { $0 === copy })
+        XCTAssertFalse(try CocktailStore(context: context).cocktails().contains { $0 === original })
+    }
+
+    @MainActor
+    func testACopyOfANameYouHaveIsNamedAfterTheOwner() throws {
+        let original = try sharedSour()
+        try CocktailStore(context: context).addCocktail(name: "Shared Sour")
+        let store = CocktailStore(context: context)
+        XCTAssertEqual(try store.copyToMyLibrary(original).name, "Shared Sour (Bill)")
+        XCTAssertEqual(try store.copyToMyLibrary(original).name, "Shared Sour (Bill) 2")
+    }
+
+    @MainActor
+    func testACopyWithNoOwnerNameSaysCopy() throws {
+        let original = try sharedSour()
+        original.library?.ownerName = ""
+        try CocktailStore(context: context).addCocktail(name: "Shared Sour")
+        XCTAssertEqual(try CocktailStore(context: context).copyName(for: original), "Shared Sour (Copy)")
+    }
+
+    func testMenuCocktailCount() {
+        XCTAssertEqual(SharedLibraryView.cocktailCount(1), "1 cocktail")
+        XCTAssertEqual(SharedLibraryView.cocktailCount(5), "5 cocktails")
+    }
+}
+
+/// Step 5 polish: who you share with, offline status, and built-ins you delete staying deleted.
+final class SyncPolishTests: XCTestCase {
+    private var container: ModelContainer!
+    private var context: ModelContext!
+    private var defaults: UserDefaults!
+    private var cloud: UserDefaults!
+    private var suites: [String] = []
+
+    override func setUpWithError() throws {
+        container = try CocktailModelContainer.make(inMemory: true)
+        context = ModelContext(container)
+        suites = ["SyncPolish-\(UUID().uuidString)", "SyncPolishCloud-\(UUID().uuidString)"]
+        defaults = UserDefaults(suiteName: suites[0])
+        cloud = UserDefaults(suiteName: suites[1])
+    }
+
+    override func tearDownWithError() throws {
+        suites.forEach { UserDefaults.standard.removePersistentDomain(forName: $0) }
+        context = nil
+        container = nil
+    }
+
+    private func cocktail(_ name: String) throws -> DB.Cocktail? {
+        try context.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.name == name && $0.library == nil }
+    }
+
+    // MARK: Who you share with
+
+    func testPeopleAreNamedAndDescribed() {
+        var components = PersonNameComponents()
+        components.givenName = "Jane"
+        components.familyName = "Doe"
+        XCTAssertEqual(LibrarySharing.displayName(nameComponents: components, email: "jane@example.com", phone: nil), "Jane Doe")
+        XCTAssertEqual(LibrarySharing.displayName(nameComponents: nil, email: "jane@example.com", phone: nil), "jane@example.com")
+        XCTAssertEqual(LibrarySharing.displayName(nameComponents: nil, email: nil, phone: "+1 555 0100"), "+1 555 0100")
+        XCTAssertEqual(LibrarySharing.displayName(nameComponents: nil, email: nil, phone: nil), "Invited person")
+        XCTAssertEqual(LibrarySharing.personDetail(canEdit: true, isPending: false), "Can edit")
+        XCTAssertEqual(LibrarySharing.personDetail(canEdit: false, isPending: true), "View only · Invited")
+    }
+
+    func testANewShareHasNoOneInIt() {
+        XCTAssertEqual(LibrarySharing.people(in: CKShare(recordZoneID: CloudSchema.libraryZoneID())), [])
+    }
+
+    // MARK: Offline
+
+    func testGoingOfflineAndComingBack() {
+        let offline = CloudSyncState.problem(CloudSyncState.offlineMessage)
+        XCTAssertEqual(CloudSyncState.upToDate(Date()).afterNetworkChange(isOnline: false), offline)
+        XCTAssertEqual(CloudSyncState.syncing.afterNetworkChange(isOnline: false), offline)
+        XCTAssertNil(CloudSyncState.notSignedIn.afterNetworkChange(isOnline: false), "Not signed in says more")
+        XCTAssertNil(CloudSyncState.off.afterNetworkChange(isOnline: false))
+        XCTAssertEqual(offline.afterNetworkChange(isOnline: true), .syncing, "Back online: sync again")
+        XCTAssertNil(CloudSyncState.problem("Storage full").afterNetworkChange(isOnline: true), "Other problems stay")
+        XCTAssertNil(CloudSyncState.upToDate(Date()).afterNetworkChange(isOnline: true))
+        XCTAssertEqual(CloudSync.message(for: CKError(.networkUnavailable)), CloudSyncState.offlineMessage)
+    }
+
+    // MARK: Deleted built-ins
+
+    func testDeletingABuiltInIsRememberedButNotYourOwn() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let negroni = try XCTUnwrap(try cocktail("Negroni"))
+        negroni.name = "Our Negroni" // Renamed built-ins still count.
+        BuiltInDeletions.noteDeleted(negroni, in: defaults)
+        let mine = try CocktailStore(context: context).addCocktail(name: "Bill's Sour")
+        BuiltInDeletions.noteDeleted(mine, in: defaults)
+        let londonDry = try XCTUnwrap(try StyleStore(context: context).style(named: "London Dry"))
+        BuiltInDeletions.noteDeleted(londonDry, in: defaults)
+
+        XCTAssertEqual(BuiltInDeletions.ids(in: defaults),
+                       [BuiltInID.cocktail(named: "Negroni"), BuiltInID.style(named: "London Dry")])
+        XCTAssertEqual(BuiltInDeletions.ids(in: nil), [], "Nothing is remembered without a store")
+    }
+
+    func testDeletedBuiltInsArentAddedAgain() throws {
+        BuiltInDeletions.record(BuiltInID.cocktail(named: "Negroni"), in: defaults)
+        try ModelSeeder.seedBuiltIns(context: context, defaults: defaults)
+        XCTAssertNil(try cocktail("Negroni"), "Deleted on another device")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), SeedData.classics.count - 1)
+    }
+
+    func testBuiltInsDeletedElsewhereAreRemovedHereButYourOwnStay() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let mine = try CocktailStore(context: context).addCocktail(name: "Bill's Sour")
+        try ModelSeeder.removeDeletedBuiltIns(context: context, deleted: [BuiltInID.cocktail(named: "Negroni"), mine.id])
+        XCTAssertNil(try cocktail("Negroni"))
+        XCTAssertNotNil(try cocktail("Bill's Sour"), "Only built-ins are removed")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), SeedData.classics.count)
+    }
+
+    func testAFavoriteAddedBackByHandStays() throws {
+        let favorite = try XCTUnwrap(SeedData.favorites.first)
+        let fixedID = BuiltInID.cocktail(named: favorite.name)
+        BuiltInDeletions.record(fixedID, in: defaults)
+
+        try ModelSeeder.addHouseFavorites(context: context, deletions: defaults)
+        let added = try XCTUnwrap(try cocktail(favorite.name))
+        XCTAssertNotEqual(added.id, fixedID, "A new ID, so it isn't removed as deleted")
+
+        try ModelSeeder.seedBuiltIns(context: context, defaults: defaults)
+        XCTAssertNotNil(try cocktail(favorite.name), "Starting up keeps it")
+        XCTAssertNotEqual(try cocktail(favorite.name)?.id, fixedID)
+    }
+
+    @MainActor
+    func testDeletedListsAreCombinedAcrossDevices() {
+        defaults.set(["A"], forKey: BuiltInDeletions.key)
+        cloud.set(["B"], forKey: BuiltInDeletions.key)
+        let sync = SettingsSync(local: defaults, cloud: cloud)
+        sync.mergeAtLaunch()
+        XCTAssertEqual(defaults.stringArray(forKey: BuiltInDeletions.key), ["A", "B"])
+        XCTAssertEqual(cloud.stringArray(forKey: BuiltInDeletions.key), ["A", "B"])
+
+        cloud.set(["A", "B", "C"], forKey: BuiltInDeletions.key)
+        XCTAssertTrue(sync.cloudDidChange(keys: [BuiltInDeletions.key]), "Another device deleted something")
+        XCTAssertEqual(defaults.stringArray(forKey: BuiltInDeletions.key), ["A", "B", "C"])
+        XCTAssertFalse(sync.cloudDidChange(keys: [BuiltInDeletions.key]), "Nothing new")
+
+        defaults.set(["A", "B", "C", "D"], forKey: BuiltInDeletions.key)
+        sync.localDidChange()
+        XCTAssertEqual(cloud.stringArray(forKey: BuiltInDeletions.key), ["A", "B", "C", "D"])
     }
 }
 

@@ -18,7 +18,9 @@ enum CocktailFilter: Hashable {
 /// The Cocktails tab. Reads the new SwiftData database (data model refactor, phase 5).
 struct CocktailListView: View {
     @Environment(\.modelContext) private var context
-    @Query(animation: .default) private var cocktails: [DB.Cocktail]
+    @Query(animation: .default) private var allCocktails: [DB.Cocktail]
+    /// Only My Library; libraries shared with you are shown separately.
+    private var cocktails: [DB.Cocktail] { allCocktails.filter { $0.library == nil } }
 
     @State private var searchText = ""
     @State private var filter = CocktailFilter.all
@@ -29,6 +31,10 @@ struct CocktailListView: View {
     @State private var showSettings = false
     @State private var cocktailToDelete: DB.Cocktail?
     @State private var errorMessage: String?
+    /// Libraries other people share with you, listed in the More menu.
+    @Query(sort: \DB.Library.name) private var libraries: [DB.Library]
+    @State private var openLibrary: DB.Library?
+    private var syncStatus = CloudSyncStatus.shared
 
     var body: some View {
         let visible = visibleCocktails
@@ -79,6 +85,19 @@ struct CocktailListView: View {
                 }
                 .pickerStyle(.menu)
 
+                let sharedWithYou = libraries.filter { !$0.isOwned }
+                if !sharedWithYou.isEmpty {
+                    Section("Shared With You") {
+                        ForEach(sharedWithYou) { library in
+                            Button {
+                                openLibrary = library
+                            } label: {
+                                Label(library.name, systemImage: "person.2")
+                            }
+                        }
+                    }
+                }
+
                 Divider()
                 Button {
                     showSettings = true
@@ -99,6 +118,9 @@ struct CocktailListView: View {
             .navigationDestination(for: DB.Cocktail.self) { cocktail in
                 CocktailDetailView(cocktail: cocktail)
             }
+            .navigationDestination(item: $openLibrary) { library in
+                SharedLibraryView(library: library)
+            }
             .sheet(isPresented: $showAddCocktail) {
                 AddEditCocktailRecipeView()
             }
@@ -117,6 +139,14 @@ struct CocktailListView: View {
                 Button("OK", role: .cancel) { }
             } message: {
                 Text(errorMessage ?? "")
+            }
+            .alert("No Longer Shared", isPresented: Binding(
+                get: { syncStatus.notice != nil },
+                set: { if !$0 { syncStatus.notice = nil } }
+            )) {
+                Button("OK", role: .cancel) { }
+            } message: {
+                Text(syncStatus.notice ?? "")
             }
         }
     }

@@ -193,8 +193,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
 
         let name = app.textFields["Menu name (e.g. Friday Night)"]
         XCTAssertTrue(name.waitForExistence(timeout: 3))
-        name.tap()
-        name.typeText("Test Night")
+        name.tapAndType("Test Night", in: app)
         app.navigationBars["New Menu"].buttons["Create"].tap()
 
         XCTAssertTrue(app.navigationBars["Test Night"].waitForExistence(timeout: 3), "A new menu opens straight away")
@@ -338,6 +337,64 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertTrue(row("Data Model, [0-9]+\\.[0-9]+\\.[0-9]+").exists, "The data model version is shown")
     }
 
+    /// Settings has an iCloud section with sync's status. UI tests run without iCloud, so it reads "Off".
+    func testSettingsShowsICloudStatus() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        let more = app.navigationBars["My Cocktails"].buttons["More"]
+        XCTAssertTrue(more.waitForExistence(timeout: 5))
+        more.tap()
+        app.buttons["Settings…"].tap()
+        let status = scrollTo(app.descendants(matching: .any)["iCloudStatus"], in: app)
+        XCTAssertTrue(status.exists, "The iCloud status row is shown")
+        XCTAssertTrue(status.label.contains("Off"), "Sync doesn't run in UI tests")
+        XCTAssertFalse(app.buttons["Sync Now"].exists, "Nothing to sync while it's off")
+
+        // Sharing needs iCloud sync, so it can't be started here.
+        let share = scrollTo(app.buttons["Share My Library…"], in: app)
+        XCTAssertTrue(share.exists, "The Share My Library button is shown")
+        XCTAssertFalse(share.isEnabled, "Sharing needs iCloud sync")
+        XCTAssertTrue(app.descendants(matching: .any)["sharingSummary"].label.contains("Needs iCloud sync"))
+    }
+
+    /// A view-only library shared with you opens from the More menu. Its recipe can't be edited or
+    /// favorited, but it can be copied into My Cocktails.
+    func testBrowsingAViewOnlySharedLibraryAndCopyingARecipe() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting", "-uiTestingSharedLibrary"]
+        app.launch()
+
+        let myList = app.navigationBars["My Cocktails"]
+        XCTAssertTrue(myList.waitForExistence(timeout: 5))
+        XCTAssertFalse(app.staticTexts["Shared Sour"].exists, "Their recipes aren't in your list")
+
+        myList.buttons["More"].tap()
+        app.buttons["Bill's Library"].tap()
+        XCTAssertTrue(app.navigationBars["Bill's Library"].waitForExistence(timeout: 3))
+        app.buttons.containing(.staticText, identifier: "Shared Sour").firstMatch.tap()
+
+        let recipe = app.navigationBars["Shared Sour"]
+        XCTAssertTrue(recipe.waitForExistence(timeout: 3))
+        XCTAssertFalse(recipe.buttons["Edit"].exists, "View only: no Edit")
+        XCTAssertFalse(recipe.buttons["Add to Favorites"].exists, "Favorites are for your own recipes")
+        recipe.buttons["More"].tap()
+        XCTAssertFalse(app.buttons["Delete Cocktail"].exists, "View only: no Delete")
+        app.buttons["Copy to My Cocktails"].tap()
+        let copied = app.alerts["Copied to My Cocktails"]
+        XCTAssertTrue(copied.waitForExistence(timeout: 3))
+        copied.buttons["OK"].tap()
+
+        recipe.buttons.element(boundBy: 0).tap() // Back to the library
+        app.navigationBars["Bill's Library"].buttons.element(boundBy: 0).tap() // Back to My Cocktails
+        XCTAssertTrue(myList.waitForExistence(timeout: 3))
+        let search = app.searchFields.firstMatch
+        search.tap()
+        search.typeText("Shared Sour")
+        XCTAssertTrue(app.staticTexts["Shared Sour"].waitForExistence(timeout: 3), "The copy is in your list")
+    }
+
     /// The cocktail form suggests a template from the ingredients, and tapping it sets the template.
     func testTemplateIsSuggestedFromTheIngredients() throws {
         let app = XCUIApplication()
@@ -426,5 +483,24 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
                 XCUIApplication().launch()
             }
         }
+    }
+}
+
+extension XCUIElement {
+    /// Taps a text field and types once it has focus. A tap that lands while a sheet is still sliding in can
+    /// miss, leaving the field without focus ("Neither element nor any descendant has keyboard focus"),
+    /// so it taps again until the field has focus.
+    func tapAndType(_ text: String, in app: XCUIApplication) {
+        for _ in 0..<3 where !hasFocus {
+            tap()
+            _ = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "hasKeyboardFocus == true"),
+                                                                object: self)], timeout: 2)
+        }
+        XCTAssertTrue(hasFocus, "The text field has focus")
+        typeText(text)
+    }
+
+    private var hasFocus: Bool {
+        (value(forKey: "hasKeyboardFocus") as? Bool) ?? false
     }
 }
