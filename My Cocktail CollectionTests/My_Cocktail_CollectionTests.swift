@@ -10,6 +10,7 @@ import CloudKit
 import CoreData
 import SwiftData
 import UIKit
+import PDFKit
 @testable import My_Cocktail_Collection
 
 // MARK: - Delete Menu Data
@@ -4633,3 +4634,92 @@ final class SyncPolishTests: XCTestCase {
     }
 }
 
+/// Menu PDF export: a Recipe Menu with amounts and a Bar Menu with ingredients only.
+final class MenuPDFExporterTests: StoreTestCase {
+    private func makeMenu() throws -> DB.Menu {
+        let cocktails = CocktailStore(context: context)
+        let negroni = try cocktails.addCocktail(name: "Negroni", ingredients: IngredientParser.parse(
+            "1 oz Gin\n1 oz Campari\n1 oz Sweet Vermouth\nOrange Peel, to garnish").ingredients)
+        let daiquiri = try cocktails.addCocktail(name: "Daiquiri", ingredients: IngredientParser.parse(
+            "2 oz Rum\n¾ oz Lime Juice\n¾ oz Simple Syrup\n1 dash Angostura Bitters (optional)").ingredients)
+        let menus = MenuStore(context: context)
+        let menu = try menus.addMenu(name: "Friday Night")
+        try menus.add([negroni, daiquiri], to: menu)
+        return menu
+    }
+
+    func testRecipeMenuKeepsTheAmounts() throws {
+        let menu = try makeMenu()
+        let items = MenuPDFExporter.items(for: menu, style: .recipe)
+        XCTAssertEqual(items.map(\.name), ["Negroni", "Daiquiri"], "Cocktails follow the menu's order")
+        let negroni = try XCTUnwrap(menu.orderedEntries.first?.cocktail)
+        XCTAssertEqual(items.first?.ingredients, MenuExporter.ingredientSummary(for: negroni),
+                       "The Recipe Menu shows the same ingredients as Share Menu")
+        XCTAssertTrue(items[1].ingredients.contains("2 parts Rum"))
+    }
+
+    func testBarMenuListsIngredientsWithoutAmounts() throws {
+        let menu = try makeMenu()
+        let items = MenuPDFExporter.items(for: menu, style: .bar)
+        XCTAssertEqual(items, [
+            .init(name: "Negroni", ingredients: "Gin, Campari, Sweet Vermouth, Orange Peel"),
+            .init(name: "Daiquiri", ingredients: "Rum, Lime Juice, Simple Syrup")
+        ], "Garnishes are listed; amounts and optional ingredients are not")
+    }
+
+    func testBarMenuFollowsTheMenuOrder() throws {
+        let menu = try makeMenu()
+        let daiquiri = try XCTUnwrap(menu.orderedEntries.last)
+        try MenuStore(context: context).move(daiquiri, to: 0, in: menu)
+        XCTAssertEqual(MenuPDFExporter.items(for: menu, style: .bar).map(\.name), ["Daiquiri", "Negroni"])
+    }
+
+    func testPDFHasOnePageWithTheMenuText() throws {
+        let menu = try makeMenu()
+        for style in MenuPDFStyle.allCases {
+            let document = try XCTUnwrap(PDFDocument(data: MenuPDFExporter.data(for: menu, style: style)), "\(style) is a valid PDF")
+            XCTAssertEqual(document.pageCount, 1, "A short menu fits on one page")
+            let text = document.string ?? ""
+            XCTAssertTrue(text.contains("Friday Night"), "\(style) shows the menu's name")
+            XCTAssertTrue(text.contains("Campari"), "\(style) lists the ingredients")
+            if style == .bar {
+                XCTAssertFalse(text.contains("1 part"), "The Bar Menu has no amounts")
+            } else {
+                XCTAssertTrue(text.contains("1 part"), "The Recipe Menu has amounts")
+            }
+        }
+    }
+
+    func testLongMenusBreakOntoMorePagesWithoutSplittingACocktail() throws {
+        let items = (1...60).map { MenuPDFExporter.Item(name: "Cocktail \($0)", ingredients: "Gin, Lime Juice, Simple Syrup") }
+        let pages = MenuPDFExporter.pages(title: "Big Party", items: items, style: .recipe)
+        XCTAssertGreaterThan(pages.count, 1)
+        XCTAssertEqual(pages.flatMap { $0 }, items, "Every cocktail appears once, in order")
+
+        let data = MenuPDFExporter.data(title: "Big Party", items: items, style: .recipe)
+        XCTAssertEqual(PDFDocument(data: data)?.pageCount, pages.count)
+    }
+
+    func testPageBreaksKeepEachCocktailWhole() {
+        XCTAssertEqual(MenuPDFExporter.pageBreaks(itemHeights: [100, 100, 100], firstPageHeight: 250, pageHeight: 250, spacing: 10),
+                       [[0, 1], [2]])
+        XCTAssertEqual(MenuPDFExporter.pageBreaks(itemHeights: [100, 100], firstPageHeight: 150, pageHeight: 250, spacing: 10),
+                       [[0], [1]], "The title leaves less room on the first page")
+        XCTAssertEqual(MenuPDFExporter.pageBreaks(itemHeights: [], firstPageHeight: 250, pageHeight: 250), [[]],
+                       "An empty menu still has a page for its title")
+    }
+
+    func testFileNamesAreSafe() throws {
+        XCTAssertEqual(MenuPDFExporter.fileName(for: "Friday Night", style: .bar), "Friday Night - Bar Menu.pdf")
+        XCTAssertEqual(MenuPDFExporter.fileName(for: " 12/24: Party ", style: .recipe), "1224 Party - Recipe Menu.pdf")
+        XCTAssertEqual(MenuPDFExporter.fileName(for: "  ", style: .bar), "Menu - Bar Menu.pdf")
+
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let menu = try makeMenu()
+        let file = try MenuPDFExporter.writeFile(title: menu.name, items: MenuPDFExporter.items(for: menu, style: .bar),
+                                                 style: .bar, folder: folder)
+        XCTAssertEqual(file.lastPathComponent, "Friday Night - Bar Menu.pdf")
+        XCTAssertNotNil(PDFDocument(url: file))
+    }
+}

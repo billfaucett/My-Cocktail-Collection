@@ -92,6 +92,17 @@ struct MenuDetailView: View {
                 Label("Save to Files", systemImage: "folder")
             }
             .disabled(menu.orderedEntries.isEmpty)
+            SwiftUI.Menu {
+                ForEach(MenuPDFStyle.allCases) { style in
+                    ShareLink(item: MenuPDF(menu: menu, style: style),
+                              preview: SharePreview(MenuPDFExporter.fileName(for: menu.name, style: style))) {
+                        Label(style.title, systemImage: style.systemImage)
+                    }
+                }
+            } label: {
+                Label("Export PDF", systemImage: "doc.richtext")
+            }
+            .disabled(menu.orderedEntries.isEmpty)
             Button {
                 favoritesOnly = false
                 withAnimation { isReordering = true }

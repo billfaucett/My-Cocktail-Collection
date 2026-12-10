@@ -127,9 +127,11 @@ struct AddEditBottleView: View {
             set: { if !$0 { existingMatch = nil } }
         ), presenting: existingMatch) { match in
             Button("Add Another Bottle") { addAnother(to: match) }
-            Button("Add as a Separate Bottle", role: .cancel) { }
+            Button("Add as a Separate Bottle") { }
+            // Closes the form without saving anything.
+            Button("Cancel", role: .cancel) { dismiss() }
         } message: { match in
-            Text("You have \(match.brand) (\(match.stock.description), \(match.bottleCount == 1 ? "1 bottle" : "\(match.bottleCount) bottles")). Add one more to it, or keep adding this as a separate bottle?")
+            Text("You have \(match.brand) (\(match.stock.description), \(match.bottleCount == 1 ? "1 bottle" : "\(match.bottleCount) bottles")). Add one more to it, keep adding this as a separate bottle, or cancel?")
         }
         .alert("Couldn't Save", isPresented: Binding(
             get: { errorMessage != nil },

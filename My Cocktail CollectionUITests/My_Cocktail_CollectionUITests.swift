@@ -207,6 +207,37 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["Aviation"].waitForExistence(timeout: 3), "The picked cocktail is on the menu")
     }
 
+    /// A menu with cocktails offers both PDFs from its More menu.
+    func testMenuOffersRecipeAndBarPDFs() throws {
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        app.tabBars.buttons["Menus"].tap()
+        let newMenu = app.buttons["New Menu"].firstMatch
+        XCTAssertTrue(newMenu.waitForExistence(timeout: 5))
+        newMenu.tap()
+        let name = app.textFields["Menu name (e.g. Friday Night)"]
+        XCTAssertTrue(name.waitForExistence(timeout: 3))
+        name.tapAndType("PDF Night", in: app)
+        app.navigationBars["New Menu"].buttons["Create"].tap()
+
+        XCTAssertTrue(app.navigationBars["PDF Night"].waitForExistence(timeout: 3))
+        app.buttons["Add Cocktails"].firstMatch.tap()
+        let aviation = app.buttons.containing(.staticText, identifier: "Aviation").firstMatch
+        XCTAssertTrue(aviation.waitForExistence(timeout: 3))
+        aviation.tap()
+        app.navigationBars["Add Cocktails"].buttons["Add (1)"].tap()
+        XCTAssertTrue(app.staticTexts["Aviation"].waitForExistence(timeout: 3))
+
+        app.navigationBars["PDF Night"].buttons["More"].tap()
+        let export = app.buttons["Export PDF"]
+        XCTAssertTrue(export.waitForExistence(timeout: 3), "The More menu has Export PDF")
+        export.tap()
+        XCTAssertTrue(app.buttons["Recipe Menu"].waitForExistence(timeout: 3))
+        XCTAssertTrue(app.buttons["Bar Menu"].exists)
+    }
+
     /// A whole recipe entered by tapping: Bourbon → 2, Angostura Bitters → 4, Simple Syrup → 1, Orange Peel (one tap).
     func testAddingIngredientsByTapping() throws {
         let app = XCUIApplication()
