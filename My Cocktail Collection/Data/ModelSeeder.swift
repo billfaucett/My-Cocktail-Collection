@@ -33,13 +33,16 @@ enum ModelSeeder {
     /// Removes built-ins from My Library that you deleted on any device (see `BuiltInDeletions`), e.g. after
     /// a new device added them before hearing about the deletion. Your own items are never touched.
     static func removeDeletedBuiltIns(context: ModelContext, deleted: Set<UUID>) throws {
-        guard !deleted.isEmpty else { return }
+        // Only built-in IDs count, so an ID of your own that got into the list can't remove your item.
+        let deletedStyles = deleted.intersection(BuiltInDeletions.styleIDs)
+        let deletedCocktails = deleted.intersection(BuiltInDeletions.cocktailIDs)
+        guard !deletedStyles.isEmpty || !deletedCocktails.isEmpty else { return }
         var changed = false
-        for style in try context.fetch(FetchDescriptor<DB.SpiritStyle>()) where style.library == nil && deleted.contains(style.id) {
+        for style in try context.fetch(FetchDescriptor<DB.SpiritStyle>()) where style.library == nil && deletedStyles.contains(style.id) {
             context.delete(style)
             changed = true
         }
-        for cocktail in try context.fetch(FetchDescriptor<DB.Cocktail>()) where cocktail.library == nil && deleted.contains(cocktail.id) {
+        for cocktail in try context.fetch(FetchDescriptor<DB.Cocktail>()) where cocktail.library == nil && deletedCocktails.contains(cocktail.id) {
             context.delete(cocktail)
             changed = true
         }

@@ -68,6 +68,7 @@
 		C0FFEE1A2B3C4D5E6F70011C /* CloudSyncStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F70011B /* CloudSyncStatus.swift */; };
 		C0FFEE1A2B3C4D5E6F70011E /* LibrarySharing.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F70011D /* LibrarySharing.swift */; };
 		C0FFEE1A2B3C4D5E6F700120 /* SharedLibraryView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F70011F /* SharedLibraryView.swift */; };
+		C0FFEE1A2B3C4D5E6F700122 /* MenuPDFExporter.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F700121 /* MenuPDFExporter.swift */; };
 		D351C0DE0000000000000006 /* Theme.swift in Sources */ = {isa = PBXBuildFile; fileRef = D351C0DE0000000000000002 /* Theme.swift */; };
 		D351C0DE0000000000000007 /* Screens.swift in Sources */ = {isa = PBXBuildFile; fileRef = D351C0DE0000000000000003 /* Screens.swift */; };
 		D351C0DE0000000000000008 /* Rows.swift in Sources */ = {isa = PBXBuildFile; fileRef = D351C0DE0000000000000004 /* Rows.swift */; };
@@ -75,6 +76,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		8AC142B62B8A6ACF002807F5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8AC1429D2B8A6ACE002807F5 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8AC142A42B8A6ACE002807F5;
+			remoteInfo = "My Cocktail Collection";
+		};
 		8AC142C02B8A6ACF002807F5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 8AC1429D2B8A6ACE002807F5 /* Project object */;
@@ -158,6 +166,7 @@
 		C0FFEE1A2B3C4D5E6F70011B /* CloudSyncStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CloudSyncStatus.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D5E6F70011D /* LibrarySharing.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LibrarySharing.swift; sourceTree = "<group>"; };
 		C0FFEE1A2B3C4D5E6F70011F /* SharedLibraryView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SharedLibraryView.swift; sourceTree = "<group>"; };
+		C0FFEE1A2B3C4D5E6F700121 /* MenuPDFExporter.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MenuPDFExporter.swift; sourceTree = "<group>"; };
 		D351C0DE0000000000000002 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		D351C0DE0000000000000003 /* Screens.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Screens.swift; sourceTree = "<group>"; };
 		D351C0DE0000000000000004 /* Rows.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Rows.swift; sourceTree = "<group>"; };
@@ -215,6 +224,7 @@
 				8AB706312B926F4D009A2EC3 /* MenuDetailView.swift */,
 				8AFAEAA02B912DC10000A087 /* AddEditMenuView.swift */,
 				8A82CF7F2B9672B90049096A /* MenuListRow.swift */,
+				C0FFEE1A2B3C4D5E6F700121 /* MenuPDFExporter.swift */,
 			);
 			path = Menus;
 			sourceTree = "<group>";
@@ -431,6 +441,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				8AC142B72B8A6ACF002807F5 /* PBXTargetDependency */,
 			);
 			name = "My Cocktail CollectionTests";
 			productName = "My Cocktail CollectionTests";
@@ -565,6 +576,7 @@
 				C0FFEE1A2B3C4D5E6F70011C /* CloudSyncStatus.swift in Sources */,
 				C0FFEE1A2B3C4D5E6F70011E /* LibrarySharing.swift in Sources */,
 				C0FFEE1A2B3C4D5E6F700120 /* SharedLibraryView.swift in Sources */,
+				C0FFEE1A2B3C4D5E6F700122 /* MenuPDFExporter.swift in Sources */,
 				5C4E3A010000000000000004 /* ModelStores.swift in Sources */,
 				5C4E3A010000000000000006 /* ModelSeeder.swift in Sources */,
 				5C4E3A010000000000000008 /* LegacyImporter.swift in Sources */,
@@ -612,6 +624,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		8AC142B72B8A6ACF002807F5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8AC142A42B8A6ACE002807F5 /* My Cocktail Collection */;
+			targetProxy = 8AC142B62B8A6ACF002807F5 /* PBXContainerItemProxy */;
+		};
 		8AC142C12B8A6ACF002807F5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 8AC142A42B8A6ACE002807F5 /* My Cocktail Collection */;
