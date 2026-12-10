@@ -76,6 +76,13 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
+		8AC142B62B8A6ACF002807F5 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 8AC1429D2B8A6ACE002807F5 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 8AC142A42B8A6ACE002807F5;
+			remoteInfo = "My Cocktail Collection";
+		};
 		8AC142C02B8A6ACF002807F5 /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
 			containerPortal = 8AC1429D2B8A6ACE002807F5 /* Project object */;
@@ -434,6 +441,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				8AC142B72B8A6ACF002807F5 /* PBXTargetDependency */,
 			);
 			name = "My Cocktail CollectionTests";
 			productName = "My Cocktail CollectionTests";
@@ -616,6 +624,11 @@
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
+		8AC142B72B8A6ACF002807F5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 8AC142A42B8A6ACE002807F5 /* My Cocktail Collection */;
+			targetProxy = 8AC142B62B8A6ACF002807F5 /* PBXContainerItemProxy */;
+		};
 		8AC142C12B8A6ACF002807F5 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
 			target = 8AC142A42B8A6ACE002807F5 /* My Cocktail Collection */;
