@@ -15,7 +15,33 @@ enum CocktailFilter: Hashable {
     case style(DB.SpiritStyle)
 }
 
+/// A ready-made filter on the cocktail list, shown as a sidebar shortcut on iPad.
+enum CocktailShortcut: Hashable {
+    case favorites
+    case template(CocktailTemplate)
+    case family(SpiritFamily)
+
+    var title: String {
+        switch self {
+        case .favorites: return "Favorites"
+        case .template(let template): return template.displayName
+        case .family(let family): return family.displayName
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .favorites: return "heart"
+        case .template(let template): return template.symbolName
+        case .family(let family): return family.symbolName
+        }
+    }
+}
+
 /// The Cocktails tab. Reads the new SwiftData database (data model refactor, phase 5).
+///
+/// Pass a `shortcut` to open the list already filtered (the iPad sidebar shortcuts). The filters
+/// can still be changed from the toolbar; the shortcut only sets where the list starts.
 struct CocktailListView: View {
     @Environment(\.modelContext) private var context
     @Query(animation: .default) private var allCocktails: [DB.Cocktail]
@@ -35,13 +61,29 @@ struct CocktailListView: View {
     @Query(sort: \DB.Library.name) private var libraries: [DB.Library]
     @State private var openLibrary: DB.Library?
     private var syncStatus = CloudSyncStatus.shared
+    /// The sidebar shortcut this list was opened from, if any. Sets the title and starting filter.
+    private let shortcut: CocktailShortcut?
+
+    init(shortcut: CocktailShortcut? = nil) {
+        self.shortcut = shortcut
+        switch shortcut {
+        case .favorites:
+            _favoritesOnly = State(initialValue: true)
+        case .template(let template):
+            _templateFilter = State(initialValue: template)
+        case .family(let family):
+            _filter = State(initialValue: .family(family))
+        case nil:
+            break
+        }
+    }
 
     var body: some View {
         let visible = visibleCocktails
 
         NavigationStack {
             ListScreen(
-                "My Cocktails",
+                shortcut?.title ?? "My Cocktails",
                 isEmpty: visible.isEmpty,
                 emptyState: emptyState,
                 addLabel: "Add Cocktail",
