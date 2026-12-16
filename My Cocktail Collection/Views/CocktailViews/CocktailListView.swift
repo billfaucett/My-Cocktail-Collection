@@ -62,6 +62,9 @@ struct CocktailListView: View {
     /// Only cocktails following this Cocktail Codex template, or all when nil.
     @State private var templateFilter: CocktailTemplate?
     @State private var favoritesOnly = false
+    /// The cocktail shown in the right-hand column on a full-width iPad.
+    @State private var selection: AnyHashable?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var showAddCocktail = false
     @State private var showSettings = false
     @State private var cocktailToDelete: DB.Cocktail?
@@ -88,117 +91,165 @@ struct CocktailListView: View {
     }
 
     var body: some View {
+        if horizontalSizeClass == .regular {
+            // Full-width iPad: the list on the left, the selected recipe on the right.
+            NavigationSplitView {
+                cocktailList(inSplitView: true)
+            } detail: {
+                NavigationStack {
+                    detailColumn
+                }
+            }
+        } else {
+            // iPhone and narrow iPad windows: the list, pushing to the recipe, as before.
+            NavigationStack {
+                cocktailList(inSplitView: false)
+            }
+        }
+    }
+
+    /// The recipe for the selected cocktail, or a prompt to pick one.
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let cocktail = selectedCocktail {
+            CocktailDetailView(cocktail: cocktail)
+                .id(cocktail.id)
+        } else {
+            ContentUnavailableView("Select a Cocktail", systemImage: "wineglass",
+                                   description: Text("Choose a cocktail from the list to see its recipe."))
+        }
+    }
+
+    /// The selected cocktail, if it still exists. Looked up in the query so a deleted cocktail
+    /// (here, from the recipe screen, or on another device) clears the right-hand column.
+    private var selectedCocktail: DB.Cocktail? {
+        guard let selection else { return nil }
+        return cocktails.first { AnyHashable($0) == selection }
+    }
+
+    /// The list and everything attached to it. In the split view, rows select instead of pushing.
+    @ViewBuilder
+    private func cocktailList(inSplitView: Bool) -> some View {
         let visible = visibleCocktails
 
-        NavigationStack {
-            ListScreen(
-                shortcut?.title ?? "My Cocktails",
-                isEmpty: visible.isEmpty,
-                emptyState: emptyState,
-                addLabel: "Add Cocktail",
-                onAdd: { showAddCocktail = true },
-                favoritesOnly: $favoritesOnly
-            ) {
-                ForEach(visible) { cocktail in
-                    NavigationLink(value: cocktail) {
+        ListScreen(
+            shortcut?.title ?? "My Cocktails",
+            isEmpty: visible.isEmpty,
+            emptyState: emptyState,
+            addLabel: "Add Cocktail",
+            onAdd: { showAddCocktail = true },
+            favoritesOnly: $favoritesOnly,
+            selection: inSplitView ? $selection : nil
+        ) {
+            ForEach(visible) { cocktail in
+                Group {
+                    if inSplitView {
+                        // Selecting the row shows the recipe in the right-hand column.
                         CocktailRow(cocktail: cocktail) {
                             run { try CocktailStore(context: context).toggleFavorite(cocktail) }
                         }
-                    }
-                    .deleteSwipeAction { cocktailToDelete = cocktail }
-                    .favoriteSwipeAction(isFavorite: cocktail.isFavorite) {
-                        run { try CocktailStore(context: context).toggleFavorite(cocktail) }
-                    }
-                }
-            } moreMenu: {
-                Picker(selection: $filter) {
-                    Text("All Cocktails").tag(CocktailFilter.all)
-                    ForEach(familiesInUse) { family in
-                        Section(family.displayName) {
-                            Text("All \(family.displayName)").tag(CocktailFilter.family(family))
-                            ForEach(stylesInUse(in: family)) { style in
-                                Text(style.name).tag(CocktailFilter.style(style))
-                            }
-                        }
-                    }
-                } label: {
-                    Label("Base Spirit", systemImage: "line.3.horizontal.decrease.circle")
-                }
-                .pickerStyle(.menu)
-
-                Picker(selection: $templateFilter) {
-                    Text("All Templates").tag(nil as CocktailTemplate?)
-                    ForEach(templatesInUse) { template in
-                        TemplateLabel(template: template).tag(template as CocktailTemplate?)
-                    }
-                } label: {
-                    Label("Template", systemImage: "square.grid.3x2")
-                }
-                .pickerStyle(.menu)
-
-                let sharedWithYou = libraries.filter { !$0.isOwned }
-                if !sharedWithYou.isEmpty {
-                    Section("Shared With You") {
-                        ForEach(sharedWithYou) { library in
-                            Button {
-                                openLibrary = library
-                            } label: {
-                                Label(library.name, systemImage: "person.2")
+                    } else {
+                        NavigationLink(value: cocktail) {
+                            CocktailRow(cocktail: cocktail) {
+                                run { try CocktailStore(context: context).toggleFavorite(cocktail) }
                             }
                         }
                     }
                 }
+                .tag(AnyHashable(cocktail))
+                .deleteSwipeAction { cocktailToDelete = cocktail }
+                .favoriteSwipeAction(isFavorite: cocktail.isFavorite) {
+                    run { try CocktailStore(context: context).toggleFavorite(cocktail) }
+                }
+            }
+        } moreMenu: {
+            Picker(selection: $filter) {
+                Text("All Cocktails").tag(CocktailFilter.all)
+                ForEach(familiesInUse) { family in
+                    Section(family.displayName) {
+                        Text("All \(family.displayName)").tag(CocktailFilter.family(family))
+                        ForEach(stylesInUse(in: family)) { style in
+                            Text(style.name).tag(CocktailFilter.style(style))
+                        }
+                    }
+                }
+            } label: {
+                Label("Base Spirit", systemImage: "line.3.horizontal.decrease.circle")
+            }
+            .pickerStyle(.menu)
 
+            Picker(selection: $templateFilter) {
+                Text("All Templates").tag(nil as CocktailTemplate?)
+                ForEach(templatesInUse) { template in
+                    TemplateLabel(template: template).tag(template as CocktailTemplate?)
+                }
+            } label: {
+                Label("Template", systemImage: "square.grid.3x2")
+            }
+            .pickerStyle(.menu)
+
+            let sharedWithYou = libraries.filter { !$0.isOwned }
+            if !sharedWithYou.isEmpty {
+                Section("Shared With You") {
+                    ForEach(sharedWithYou) { library in
+                        Button {
+                            openLibrary = library
+                        } label: {
+                            Label(library.name, systemImage: "person.2")
+                        }
+                    }
+                }
+            }
+
+            Divider()
+            Button {
+                showSettings = true
+            } label: {
+                Label("Settings…", systemImage: "gearshape")
+            }
+
+            if !houseFavoritesAdded {
                 Divider()
                 Button {
-                    showSettings = true
+                    run { try ModelSeeder.addHouseFavorites(context: context) }
                 } label: {
-                    Label("Settings…", systemImage: "gearshape")
-                }
-
-                if !houseFavoritesAdded {
-                    Divider()
-                    Button {
-                        run { try ModelSeeder.addHouseFavorites(context: context) }
-                    } label: {
-                        Label("Add Our Favorite Cocktails", systemImage: "heart")
-                    }
+                    Label("Add Our Favorite Cocktails", systemImage: "heart")
                 }
             }
-            .searchable(text: $searchText, prompt: "Search names and ingredients")
-            .navigationDestination(for: DB.Cocktail.self) { cocktail in
-                CocktailDetailView(cocktail: cocktail)
-            }
-            .navigationDestination(item: $openLibrary) { library in
-                SharedLibraryView(library: library)
-            }
-            .sheet(isPresented: $showAddCocktail) {
-                AddEditCocktailRecipeView()
-            }
-            .sheet(isPresented: $showSettings) {
-                PartSizeSettingsView()
-            }
-            .confirmDelete($cocktailToDelete) { cocktail in
-                "Are you sure you want to delete \(cocktail.name)?"
-            } onDelete: { cocktail in
-                run { try CocktailStore(context: context).delete(cocktail) }
-            }
-            .alert("Something Went Wrong", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(errorMessage ?? "")
-            }
-            .alert("No Longer Shared", isPresented: Binding(
-                get: { syncStatus.notice != nil },
-                set: { if !$0 { syncStatus.notice = nil } }
-            )) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(syncStatus.notice ?? "")
-            }
+        }
+        .searchable(text: $searchText, prompt: "Search names and ingredients")
+        .navigationDestination(for: DB.Cocktail.self) { cocktail in
+            CocktailDetailView(cocktail: cocktail)
+        }
+        .navigationDestination(item: $openLibrary) { library in
+            SharedLibraryView(library: library)
+        }
+        .sheet(isPresented: $showAddCocktail) {
+            AddEditCocktailRecipeView()
+        }
+        .sheet(isPresented: $showSettings) {
+            PartSizeSettingsView()
+        }
+        .confirmDelete($cocktailToDelete) { cocktail in
+            "Are you sure you want to delete \(cocktail.name)?"
+        } onDelete: { cocktail in
+            run { try CocktailStore(context: context).delete(cocktail) }
+        }
+        .alert("Something Went Wrong", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(errorMessage ?? "")
+        }
+        .alert("No Longer Shared", isPresented: Binding(
+            get: { syncStatus.notice != nil },
+            set: { if !$0 { syncStatus.notice = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(syncStatus.notice ?? "")
         }
     }
 

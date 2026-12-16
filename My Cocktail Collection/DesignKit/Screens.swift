@@ -111,6 +111,9 @@ struct EmptyState {
 ///         Button("Something Else") { … }
 ///     }
 ///
+/// Pass `selection` to make rows selectable (the iPad list-and-detail layout). Tag each row with
+/// `.tag(AnyHashable(item))`. Leave it out for a plain list whose rows push with `NavigationLink`.
+///
 /// Pass `favoritesOnly` for lists whose items can be favorites. The screen adds a heart button that
 /// turns the filter on and off, and a "No Favorites" state with a Show All button. The list itself
 /// filters its items using the same binding.
@@ -121,6 +124,7 @@ struct ListScreen<Content: View, MoreItems: View>: View {
     private let addLabel: String
     private let onAdd: (() -> Void)?
     private let favoritesOnly: Binding<Bool>?
+    private let selection: Binding<AnyHashable?>?
     private let content: Content
     private let moreItems: MoreItems
 
@@ -131,6 +135,7 @@ struct ListScreen<Content: View, MoreItems: View>: View {
         addLabel: String = "Add",
         onAdd: (() -> Void)? = nil,
         favoritesOnly: Binding<Bool>? = nil,
+        selection: Binding<AnyHashable?>? = nil,
         @ViewBuilder content: () -> Content,
         @ViewBuilder moreMenu: () -> MoreItems
     ) {
@@ -140,6 +145,7 @@ struct ListScreen<Content: View, MoreItems: View>: View {
         self.addLabel = addLabel
         self.onAdd = onAdd
         self.favoritesOnly = favoritesOnly
+        self.selection = selection
         self.content = content()
         self.moreItems = moreMenu()
     }
@@ -149,7 +155,7 @@ struct ListScreen<Content: View, MoreItems: View>: View {
     var body: some View {
         // The list always stays on screen and the empty messages sit over it. Swapping the list out for a
         // message while a row was animating away (e.g. unfavoriting the last favorite) left the app busy.
-        List {
+        List(selection: selection) {
             content
         }
         .overlay {
@@ -218,10 +224,11 @@ extension ListScreen where MoreItems == EmptyView {
         addLabel: String = "Add",
         onAdd: (() -> Void)? = nil,
         favoritesOnly: Binding<Bool>? = nil,
+        selection: Binding<AnyHashable?>? = nil,
         @ViewBuilder content: () -> Content
     ) {
         self.init(title, isEmpty: isEmpty, emptyState: emptyState, addLabel: addLabel, onAdd: onAdd,
-                  favoritesOnly: favoritesOnly, content: content, moreMenu: { EmptyView() })
+                  favoritesOnly: favoritesOnly, selection: selection, content: content, moreMenu: { EmptyView() })
     }
 }
 
