@@ -292,13 +292,19 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.navigationBars["Add Cocktail"].buttons["Save"].tap()
         let formClosed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add Cocktail"])
         wait(for: [formClosed], timeout: 5)
-        // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
-        // and swiping the middle of the screen would scroll the recipe column instead.
-        let listSearch = app.searchFields.firstMatch
-        XCTAssertTrue(listSearch.waitForExistence(timeout: 3))
-        listSearch.tap()
-        listSearch.typeText("Tapped Old Fashioned")
-        XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
+        if isFullWidthPad {
+            // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
+            // and swiping the middle of the screen would scroll the recipe column instead.
+            let listSearch = app.searchFields.firstMatch
+            XCTAssertTrue(listSearch.waitForExistence(timeout: 5))
+            listSearch.tap()
+            listSearch.typeText("Tapped Old Fashioned")
+            XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
+        } else {
+            // On iPhone the list's search field can be tucked away after the form closes, so scroll
+            // the list instead, as this test always did.
+            XCTAssertTrue(scrollTo(app.staticTexts["Tapped Old Fashioned"], in: app, maxSwipes: 10).exists, "The cocktail is saved and listed")
+        }
     }
 
     /// An ingredient that isn't in the list can be added from the search field, then given an amount.
