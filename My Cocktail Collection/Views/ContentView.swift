@@ -26,12 +26,14 @@ enum AppSection: Hashable {
 /// shows a tab bar at the top that the user can turn into a sidebar.
 ///
 /// The sidebar also has shortcuts to the cocktail list already filtered: Favorites, each template,
-/// and each base spirit family in use. They only appear in the sidebar, never in the tab bar, so the
-/// iPhone keeps its four tabs.
+/// and each base spirit family in use. They are only added when the window is regular width (a
+/// full-width iPad), so the iPhone and narrow iPad windows keep exactly four tabs. On a compact
+/// tab bar, extra tabs would otherwise appear behind a "More" tab.
 struct ContentView: View {
     @Environment(\.managedObjectContext) var context
     var isPreview = false
     @State private var startupError: String?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selection: AppSection = .cocktails
     @Query private var allCocktails: [DB.Cocktail]
 
@@ -50,24 +52,32 @@ struct ContentView: View {
                 StyleListView()
             }
 
-            TabSection("Cocktail Shortcuts") {
-                shortcutTab(.favorites)
-            }
-            .defaultVisibility(.hidden, for: .tabBar)
-
-            TabSection("Templates") {
-                ForEach(CocktailTemplate.allCases) { template in
-                    shortcutTab(.template(template))
+            if horizontalSizeClass == .regular {
+                TabSection("Cocktail Shortcuts") {
+                    shortcutTab(.favorites)
                 }
-            }
-            .defaultVisibility(.hidden, for: .tabBar)
+                .defaultVisibility(.hidden, for: .tabBar)
 
-            TabSection("Base Spirits") {
-                ForEach(baseFamiliesInUse) { family in
-                    shortcutTab(.family(family))
+                TabSection("Templates") {
+                    ForEach(CocktailTemplate.allCases) { template in
+                        shortcutTab(.template(template))
+                    }
                 }
+                .defaultVisibility(.hidden, for: .tabBar)
+
+                TabSection("Base Spirits") {
+                    ForEach(baseFamiliesInUse) { family in
+                        shortcutTab(.family(family))
+                    }
+                }
+                .defaultVisibility(.hidden, for: .tabBar)
             }
-            .defaultVisibility(.hidden, for: .tabBar)
+        }
+        .onChange(of: horizontalSizeClass) { _, sizeClass in
+            // The shortcuts go away in a narrow window. If one was open, fall back to Cocktails.
+            if sizeClass != .regular, case .cocktailShortcut = selection {
+                selection = .cocktails
+            }
         }
         .tabViewStyle(.sidebarAdaptable)
         .onAppear {
