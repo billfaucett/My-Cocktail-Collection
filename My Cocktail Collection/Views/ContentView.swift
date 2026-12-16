@@ -35,6 +35,9 @@ struct ContentView: View {
     @State private var startupError: String?
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selection: AppSection = .cocktails
+    /// Which tabs show in the iPad's top tab bar. The tab view only honours `defaultVisibility`
+    /// when it has a customization, so this is what keeps the shortcuts out of the top bar.
+    @AppStorage("tabViewCustomization") private var tabCustomization = TabViewCustomization()
     @Query private var allCocktails: [DB.Cocktail]
 
     var body: some View {
@@ -42,21 +45,30 @@ struct ContentView: View {
             Tab("Cocktails", systemImage: "wineglass", value: AppSection.cocktails) {
                 CocktailListView()
             }
+            .customizationID("cocktails")
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
             Tab("My Bar", systemImage: "cabinet", value: AppSection.myBar) {
                 InventoryListView()
             }
+            .customizationID("myBar")
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
             Tab("Menus", systemImage: "menucard", value: AppSection.menus) {
                 MenusListView()
             }
+            .customizationID("menus")
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
             Tab("Spirits", systemImage: "square.stack.3d.up", value: AppSection.spirits) {
                 StyleListView()
             }
+            .customizationID("spirits")
+            .customizationBehavior(.disabled, for: .sidebar, .tabBar)
 
             if horizontalSizeClass == .regular {
                 TabSection("Cocktail Shortcuts") {
                     shortcutTab(.favorites)
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
+                .customizationID("shortcuts")
 
                 TabSection("Templates") {
                     ForEach(CocktailTemplate.allCases) { template in
@@ -64,6 +76,7 @@ struct ContentView: View {
                     }
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
+                .customizationID("templates")
 
                 TabSection("Base Spirits") {
                     ForEach(baseFamiliesInUse) { family in
@@ -71,6 +84,7 @@ struct ContentView: View {
                     }
                 }
                 .defaultVisibility(.hidden, for: .tabBar)
+                .customizationID("baseSpirits")
             }
         }
         .onChange(of: horizontalSizeClass) { _, sizeClass in
@@ -80,6 +94,7 @@ struct ContentView: View {
             }
         }
         .tabViewStyle(.sidebarAdaptable)
+        .tabViewCustomization($tabCustomization)
         .onAppear {
             if !isPreview {
                 DataController.seedIfNeeded(context: context)
@@ -101,6 +116,7 @@ struct ContentView: View {
         Tab(shortcut.title, systemImage: shortcut.systemImage, value: AppSection.cocktailShortcut(shortcut)) {
             CocktailListView(shortcut: shortcut)
         }
+        .customizationID(shortcut.customizationID)
     }
 
     /// Spirit families that at least one of my cocktails uses as its base, in display order.

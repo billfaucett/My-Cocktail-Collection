@@ -29,6 +29,15 @@ enum CocktailShortcut: Hashable {
         }
     }
 
+    /// A stable ID for the iPad tab view's customization.
+    var customizationID: String {
+        switch self {
+        case .favorites: return "shortcut.favorites"
+        case .template(let template): return "shortcut.template.\(template.rawValue)"
+        case .family(let family): return "shortcut.family.\(family.rawValue)"
+        }
+    }
+
     var systemImage: String {
         switch self {
         case .favorites: return "heart"
