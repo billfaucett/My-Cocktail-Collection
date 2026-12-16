@@ -6,6 +6,7 @@
 //
 
 import XCTest
+import UIKit
 
 final class My_Cocktail_CollectionUITests: XCTestCase {
 
@@ -133,7 +134,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.launchArguments = ["-uiTesting"]
         app.launch()
 
-        app.tabBars.buttons["Spirits"].tap()
+        openSection("Spirits", in: app)
         XCTAssertTrue(app.staticTexts["Bourbon"].waitForExistence(timeout: 5), "Whiskey styles come first")
         XCTAssertTrue(app.staticTexts["Rye"].exists)
 
@@ -152,13 +153,14 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Bourbon"].exists, "Search hides other styles")
     }
 
-    /// Adding a bottle on the My Bar tab lists it, and tapping it opens it for editing.
+    /// Adding a bottle on the My Bar tab lists it, and tapping it opens it for editing
+    /// (on iPad, tapping it shows the bottle on the right, and Edit opens the form).
     func testAddingABottleListsIt() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTesting"]
         app.launch()
 
-        app.tabBars.buttons["My Bar"].tap()
+        openSection("My Bar", in: app)
         let addButton = app.buttons["Add Bottle"].firstMatch
         XCTAssertTrue(addButton.waitForExistence(timeout: 5))
         addButton.tap()
@@ -176,6 +178,11 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No Type"].exists, "A bottle with no type is listed under No Type")
 
         row.tap()
+        if isFullWidthPad {
+            let bottle = app.navigationBars["Test Bottle"]
+            XCTAssertTrue(bottle.waitForExistence(timeout: 3), "The bottle shows in the right-hand column")
+            bottle.buttons["Edit"].tap()
+        }
         XCTAssertTrue(app.navigationBars["Edit Bottle"].waitForExistence(timeout: 3))
         app.navigationBars["Edit Bottle"].buttons["Cancel"].tap()
     }
@@ -186,7 +193,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.launchArguments = ["-uiTesting"]
         app.launch()
 
-        app.tabBars.buttons["Menus"].tap()
+        openSection("Menus", in: app)
         let newMenu = app.buttons["New Menu"].firstMatch
         XCTAssertTrue(newMenu.waitForExistence(timeout: 5))
         newMenu.tap()
@@ -213,7 +220,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.launchArguments = ["-uiTesting"]
         app.launch()
 
-        app.tabBars.buttons["Menus"].tap()
+        openSection("Menus", in: app)
         let newMenu = app.buttons["New Menu"].firstMatch
         XCTAssertTrue(newMenu.waitForExistence(timeout: 5))
         newMenu.tap()
@@ -285,7 +292,13 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.navigationBars["Add Cocktail"].buttons["Save"].tap()
         let formClosed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add Cocktail"])
         wait(for: [formClosed], timeout: 5)
-        XCTAssertTrue(scrollTo(app.staticTexts["Tapped Old Fashioned"], in: app, maxSwipes: 10).exists, "The cocktail is saved and listed")
+        // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
+        // and swiping the middle of the screen would scroll the recipe column instead.
+        let listSearch = app.searchFields.firstMatch
+        XCTAssertTrue(listSearch.waitForExistence(timeout: 3))
+        listSearch.tap()
+        listSearch.typeText("Tapped Old Fashioned")
+        XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
     }
 
     /// An ingredient that isn't in the list can be added from the search field, then given an amount.
@@ -418,7 +431,11 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         copied.buttons["OK"].tap()
 
         recipe.buttons.element(boundBy: 0).tap() // Back to the library
-        app.navigationBars["Bill's Library"].buttons.element(boundBy: 0).tap() // Back to My Cocktails
+        if !isFullWidthPad {
+            // On iPhone the library was pushed over My Cocktails. On a full-width iPad it fills the
+            // right-hand column and My Cocktails stays on the left, so there's nothing to go back to.
+            app.navigationBars["Bill's Library"].buttons.element(boundBy: 0).tap() // Back to My Cocktails
+        }
         XCTAssertTrue(myList.waitForExistence(timeout: 3))
         let search = app.searchFields.firstMatch
         search.tap()
@@ -469,6 +486,122 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.navigationBars["Add Cocktail"].buttons["Save"].tap()
         let formClosed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add Cocktail"])
         wait(for: [formClosed], timeout: 5)
+    }
+
+    // MARK: iPad layout (step 1 of the iPad plan)
+
+    /// iPhone keeps exactly four tabs: the iPad sidebar shortcuts must not add a "More" tab.
+    func testIPhoneHasFourTabs() throws {
+        guard !isFullWidthPad else { throw XCTSkip("iPhone layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
+        XCTAssertEqual(tabBar.buttons.count, 4, "Cocktails, My Bar, Menus and Spirits")
+        XCTAssertFalse(tabBar.buttons["More"].exists, "No More tab")
+    }
+
+    /// On iPad, selecting a cocktail shows its recipe beside the list, and selecting another replaces it.
+    func testIPadShowsTheSelectedCocktailBesideTheList() throws {
+        guard isFullWidthPad else { throw XCTSkip("iPad layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        XCTAssertTrue(app.staticTexts["Select a Cocktail"].waitForExistence(timeout: 5), "Nothing is selected at first")
+        app.staticTexts["Aviation"].tap()
+        XCTAssertTrue(app.navigationBars["Aviation"].waitForExistence(timeout: 3), "The recipe shows on the right")
+        XCTAssertTrue(app.navigationBars["My Cocktails"].exists, "The list stays on screen")
+
+        app.staticTexts["Bee's Knees"].tap()
+        XCTAssertTrue(app.navigationBars["Bee's Knees"].waitForExistence(timeout: 3), "Selecting another recipe replaces it")
+        XCTAssertFalse(app.navigationBars["Aviation"].exists)
+    }
+
+    /// On iPad, deleting the selected cocktail from its recipe clears the right-hand column.
+    func testIPadDeletingTheSelectedCocktailClearsTheDetail() throws {
+        guard isFullWidthPad else { throw XCTSkip("iPad layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        let aviation = app.staticTexts["Aviation"]
+        XCTAssertTrue(aviation.waitForExistence(timeout: 5))
+        aviation.tap()
+        let recipe = app.navigationBars["Aviation"]
+        XCTAssertTrue(recipe.waitForExistence(timeout: 3))
+        recipe.buttons["More"].tap()
+        app.buttons["Delete Cocktail"].tap()
+        app.alerts.firstMatch.buttons["Delete"].tap()
+
+        XCTAssertTrue(app.staticTexts["Select a Cocktail"].waitForExistence(timeout: 3), "The right-hand column is cleared")
+        XCTAssertFalse(app.staticTexts["Aviation"].exists, "Aviation is gone from the list")
+    }
+
+    /// On iPad, selecting a spirit type shows it beside the list, with Edit.
+    func testIPadShowsTheSelectedSpiritType() throws {
+        guard isFullWidthPad else { throw XCTSkip("iPad layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        openSection("Spirits", in: app)
+        XCTAssertTrue(app.staticTexts["Select a Spirit Type"].waitForExistence(timeout: 5))
+        app.staticTexts["Bourbon"].tap()
+        let bourbon = app.navigationBars["Bourbon"]
+        XCTAssertTrue(bourbon.waitForExistence(timeout: 3), "The type shows on the right")
+        bourbon.buttons["Edit"].tap()
+        XCTAssertTrue(app.navigationBars["Edit Spirit Type"].waitForExistence(timeout: 3))
+        app.navigationBars["Edit Spirit Type"].buttons["Cancel"].tap()
+    }
+
+    /// On iPad, a template shortcut in the sidebar opens the cocktail list filtered to that template.
+    func testIPadSidebarTemplateShortcutFiltersTheList() throws {
+        guard isFullWidthPad else { throw XCTSkip("iPad layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+
+        // The sidebar starts closed; the floating tab bar has a button to show it.
+        let showSidebar = app.buttons.matching(NSPredicate(format: "label CONTAINS[c] %@", "sidebar")).firstMatch
+        XCTAssertTrue(showSidebar.waitForExistence(timeout: 5), "The tab bar has a sidebar button")
+        showSidebar.tap()
+
+        // Highball is a template but not a cocktail's name, so it only matches the sidebar item.
+        let highball = app.cells["Highball"].exists ? app.cells["Highball"] : app.buttons["Highball"].firstMatch
+        XCTAssertTrue(highball.waitForExistence(timeout: 3), "The sidebar lists the templates")
+        highball.tap()
+
+        XCTAssertTrue(app.navigationBars["Highball"].waitForExistence(timeout: 3), "The list is titled after the template")
+        XCTAssertTrue(app.staticTexts["Aperol Spritz"].waitForExistence(timeout: 3), "A highball is listed")
+        XCTAssertFalse(app.staticTexts["Aviation"].exists, "A sour isn't")
+    }
+
+    /// True on an iPad, where the app shows the sidebar and list-and-detail columns. The tests run
+    /// full screen in portrait, which is regular width on every iPad.
+    private var isFullWidthPad: Bool {
+        UIDevice.current.userInterfaceIdiom == .pad
+    }
+
+    /// Opens one of the main sections (Cocktails, My Bar, Menus, Spirits). On iPhone they are tabs in
+    /// the bottom tab bar. On iPad (iOS 18 and later) the tab bar floats at the top and isn't reported
+    /// as a tab bar, so its items are found as buttons, or as cells in the sidebar.
+    private func openSection(_ name: String, in app: XCUIApplication) {
+        let tab = app.tabBars.buttons[name]
+        if tab.waitForExistence(timeout: 2) {
+            tab.tap()
+            return
+        }
+        let button = app.buttons[name].firstMatch
+        if button.waitForExistence(timeout: 3) {
+            button.tap()
+            return
+        }
+        let cell = app.cells[name].firstMatch
+        XCTAssertTrue(cell.waitForExistence(timeout: 3), "The \(name) section should be in the tab bar or sidebar")
+        cell.tap()
     }
 
     /// Scrolls up until the element is on screen. Forms and lists only create the rows that are visible,

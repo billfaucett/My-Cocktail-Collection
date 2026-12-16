@@ -4723,3 +4723,92 @@ final class MenuPDFExporterTests: StoreTestCase {
         XCTAssertNotNil(PDFDocument(url: file))
     }
 }
+
+// MARK: - iPad sidebar shortcuts
+
+/// The iPad sidebar's cocktail shortcuts (Favorites, templates, base spirit families) and the list
+/// filters they start with.
+final class CocktailShortcutTests: StoreTestCase {
+    private var oldFashioned: DB.Cocktail!
+    private var martini: DB.Cocktail!
+    private var gimlet: DB.Cocktail!
+    private var margarita: DB.Cocktail!
+    private var houseFizz: DB.Cocktail!
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        let store = CocktailStore(context: context)
+        oldFashioned = try store.addCocktail(name: "Old Fashioned", baseStyle: try style("Bourbon"),
+                                             isFavorite: true, template: .oldFashioned)
+        martini = try store.addCocktail(name: "Martini", baseStyle: try style("London Dry"), template: .martini)
+        gimlet = try store.addCocktail(name: "Gimlet", baseStyle: try style("London Dry"),
+                                       isFavorite: true, template: .daiquiri)
+        margarita = try store.addCocktail(name: "Margarita", baseStyle: try style("Tequila Blanco"), template: .sidecar)
+        houseFizz = try store.addCocktail(name: "House Fizz") // no base spirit, no template
+    }
+
+    private var all: [DB.Cocktail] { [oldFashioned, martini, gimlet, margarita, houseFizz] }
+
+    private func names(_ cocktails: [DB.Cocktail]) -> [String] { cocktails.map(\.name) }
+
+    func testNoShortcutShowsEverythingAToZ() {
+        let filters = CocktailListFilters(shortcut: nil)
+        XCTAssertEqual(names(filters.apply(to: all, search: "")),
+                       ["Gimlet", "House Fizz", "Margarita", "Martini", "Old Fashioned"])
+    }
+
+    func testFavoritesShortcut() {
+        let filters = CocktailListFilters(shortcut: .favorites)
+        XCTAssertTrue(filters.favoritesOnly)
+        XCTAssertNil(filters.template)
+        XCTAssertEqual(names(filters.apply(to: all, search: "")), ["Gimlet", "Old Fashioned"])
+    }
+
+    func testTemplateShortcutMatchesTheTemplateMenu() {
+        let shortcut = CocktailListFilters(shortcut: .template(.martini))
+        let fromMenu = CocktailListFilters(template: .martini)
+        XCTAssertEqual(names(shortcut.apply(to: all, search: "")), ["Martini"])
+        XCTAssertEqual(names(shortcut.apply(to: all, search: "")), names(fromMenu.apply(to: all, search: "")))
+        XCTAssertFalse(shortcut.favoritesOnly)
+    }
+
+    func testEveryTemplateShortcutShowsOnlyThatTemplate() {
+        for template in CocktailTemplate.allCases {
+            let shown = CocktailListFilters(shortcut: .template(template)).apply(to: all, search: "")
+            XCTAssertTrue(shown.allSatisfy { $0.template == template }, "\(template.displayName) shows only its own template")
+        }
+    }
+
+    func testFamilyShortcutMatchesTheBaseSpiritMenu() {
+        let shortcut = CocktailListFilters(shortcut: .family(.gin))
+        let fromMenu = CocktailListFilters(base: .family(.gin))
+        XCTAssertEqual(names(shortcut.apply(to: all, search: "")), ["Gimlet", "Martini"])
+        XCTAssertEqual(names(shortcut.apply(to: all, search: "")), names(fromMenu.apply(to: all, search: "")))
+    }
+
+    func testSearchStillAppliesWithinAShortcut() {
+        let filters = CocktailListFilters(shortcut: .family(.gin))
+        XCTAssertEqual(names(filters.apply(to: all, search: "gim")), ["Gimlet"])
+        XCTAssertEqual(names(filters.apply(to: all, search: "  ")), ["Gimlet", "Martini"], "A blank search shows everything")
+    }
+
+    func testBaseFamiliesAreThoseInUseInDisplayOrder() {
+        XCTAssertEqual(CocktailShortcut.baseFamilies(in: all), [.whiskey, .gin, .agave])
+        XCTAssertEqual(CocktailShortcut.baseFamilies(in: [houseFizz]), [], "A cocktail with no base spirit adds no family")
+        XCTAssertEqual(CocktailShortcut.baseFamilies(in: []), [])
+    }
+
+    func testShortcutTitlesIconsAndIDs() {
+        let shortcuts: [CocktailShortcut] = [.favorites]
+            + CocktailTemplate.allCases.map { .template($0) }
+            + SpiritFamily.allCases.map { .family($0) }
+        XCTAssertEqual(CocktailShortcut.favorites.title, "Favorites")
+        XCTAssertEqual(CocktailShortcut.template(.daiquiri).title, "Daiquiri")
+        XCTAssertEqual(CocktailShortcut.family(.agave).title, "Agave")
+        XCTAssertTrue(shortcuts.allSatisfy { !$0.systemImage.isEmpty })
+        let ids = shortcuts.map(\.customizationID)
+        XCTAssertEqual(Set(ids).count, ids.count, "Every shortcut has its own customization ID")
+        XCTAssertEqual(CocktailShortcut.template(.daiquiri).customizationID, "shortcut.template.daiquiri",
+                       "IDs are stored in the tab customization, so they must not change")
+    }
+}

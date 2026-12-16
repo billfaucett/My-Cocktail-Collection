@@ -9,7 +9,8 @@
 import SwiftUI
 import SwiftData
 
-/// A menu's cocktails, in menu order. Shown pushed from the Menus list.
+/// A menu's cocktails, in menu order. Pushed from the Menus list on iPhone; shown in the
+/// right-hand column on a full-width iPad.
 struct MenuDetailView: View {
     @Environment(\.modelContext) private var context
     private let menu: DB.Menu
@@ -153,7 +154,9 @@ struct MenuDetailView: View {
     private func saveToFiles() {
         do {
             let url = try MenuExporter.saveToFiles(menu)
-            savedFileMessage = "Saved as \(url.lastPathComponent) in the Menus folder. Find it in the Files app under On My iPhone › My Cocktail Collection."
+            // The Files app names the local folder after the device: On My iPhone or On My iPad.
+            let device = UIDevice.current.userInterfaceIdiom == .pad ? "iPad" : "iPhone"
+            savedFileMessage = "Saved as \(url.lastPathComponent) in the Menus folder. Find it in the Files app under On My \(device) › My Cocktail Collection."
         } catch {
             errorMessage = error.localizedDescription
         }
