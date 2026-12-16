@@ -47,6 +47,58 @@ enum CocktailShortcut: Hashable {
     }
 }
 
+extension CocktailShortcut {
+    /// Spirit families that at least one of my cocktails uses as its base, in display order.
+    /// These are the sidebar's Base Spirits shortcuts.
+    static func baseFamilies(in cocktails: [DB.Cocktail]) -> [SpiritFamily] {
+        let used = Set(cocktails.filter { $0.library == nil }.compactMap { $0.baseStyle?.family })
+        return SpiritFamily.allCases.filter { used.contains($0) }
+    }
+}
+
+/// The cocktail list's filters, kept apart from the view so they can be tested.
+struct CocktailListFilters {
+    var base = CocktailFilter.all
+    var template: CocktailTemplate?
+    var favoritesOnly = false
+
+    init(base: CocktailFilter = .all, template: CocktailTemplate? = nil, favoritesOnly: Bool = false) {
+        self.base = base
+        self.template = template
+        self.favoritesOnly = favoritesOnly
+    }
+
+    /// The filters a sidebar shortcut starts with. No shortcut means no filters.
+    init(shortcut: CocktailShortcut?) {
+        self.init()
+        switch shortcut {
+        case .favorites: favoritesOnly = true
+        case .template(let template): self.template = template
+        case .family(let family): base = .family(family)
+        case nil: break
+        }
+    }
+
+    /// The cocktails that pass the filters and match the search (name or any ingredient), A–Z.
+    func apply(to cocktails: [DB.Cocktail], search: String) -> [DB.Cocktail] {
+        let query = search.trimmingCharacters(in: .whitespaces)
+        return cocktails
+            .filter { cocktail in
+                switch base {
+                case .all: break
+                case .family(let family): if cocktail.baseStyle?.family != family { return false }
+                case .style(let style): if cocktail.baseStyle !== style { return false }
+                }
+                if let template, cocktail.template != template { return false }
+                if favoritesOnly && !cocktail.isFavorite { return false }
+                if query.isEmpty { return true }
+                return cocktail.name.localizedCaseInsensitiveContains(query)
+                    || (cocktail.ingredients ?? []).contains { $0.name.localizedCaseInsensitiveContains(query) }
+            }
+            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+    }
+}
+
 /// The Cocktails tab. Reads the new SwiftData database (data model refactor, phase 5).
 ///
 /// Pass a `shortcut` to open the list already filtered (the iPad sidebar shortcuts). The filters
@@ -78,16 +130,10 @@ struct CocktailListView: View {
 
     init(shortcut: CocktailShortcut? = nil) {
         self.shortcut = shortcut
-        switch shortcut {
-        case .favorites:
-            _favoritesOnly = State(initialValue: true)
-        case .template(let template):
-            _templateFilter = State(initialValue: template)
-        case .family(let family):
-            _filter = State(initialValue: .family(family))
-        case nil:
-            break
-        }
+        let start = CocktailListFilters(shortcut: shortcut)
+        _filter = State(initialValue: start.base)
+        _templateFilter = State(initialValue: start.template)
+        _favoritesOnly = State(initialValue: start.favoritesOnly)
     }
 
     var body: some View {
@@ -256,21 +302,8 @@ struct CocktailListView: View {
     // MARK: Filtering and sorting
 
     private var visibleCocktails: [DB.Cocktail] {
-        let query = searchText.trimmingCharacters(in: .whitespaces)
-        return cocktails
-            .filter { cocktail in
-                switch filter {
-                case .all: break
-                case .family(let family): if cocktail.baseStyle?.family != family { return false }
-                case .style(let style): if cocktail.baseStyle !== style { return false }
-                }
-                if let templateFilter, cocktail.template != templateFilter { return false }
-                if favoritesOnly && !cocktail.isFavorite { return false }
-                if query.isEmpty { return true }
-                return cocktail.name.localizedCaseInsensitiveContains(query)
-                    || (cocktail.ingredients ?? []).contains { $0.name.localizedCaseInsensitiveContains(query) }
-            }
-            .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+        CocktailListFilters(base: filter, template: templateFilter, favoritesOnly: favoritesOnly)
+            .apply(to: cocktails, search: searchText)
     }
 
     /// Templates at least one cocktail follows, in Cocktail Codex order.

@@ -121,8 +121,7 @@ struct ContentView: View {
 
     /// Spirit families that at least one of my cocktails uses as its base, in display order.
     private var baseFamiliesInUse: [SpiritFamily] {
-        let used = Set(allCocktails.filter { $0.library == nil }.compactMap { $0.baseStyle?.family })
-        return SpiritFamily.allCases.filter { used.contains($0) }
+        CocktailShortcut.baseFamilies(in: allCocktails)
     }
 }
 
