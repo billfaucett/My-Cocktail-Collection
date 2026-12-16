@@ -137,7 +137,7 @@ struct CocktailListView: View {
     }
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
             // Full-width iPad: the list on the left, the selected recipe on the right.
             NavigationSplitView {
                 cocktailList(inSplitView: true)

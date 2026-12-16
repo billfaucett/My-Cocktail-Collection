@@ -38,7 +38,7 @@ struct StyleListView: View {
     }
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
             // Full-width iPad: the list on the left, the selected type on the right.
             NavigationSplitView {
                 styleList(inSplitView: true)

@@ -28,7 +28,7 @@ struct MenusListView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
             // Full-width iPad: the list on the left, the selected menu's cocktails on the right.
             NavigationSplitView {
                 menuList(inSplitView: true)

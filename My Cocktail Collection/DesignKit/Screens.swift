@@ -7,6 +7,19 @@
 
 import SwiftUI
 
+// MARK: - iPad layout
+
+/// Decides when screens use the iPad layout: sidebar shortcuts and list-and-detail columns.
+enum AdaptiveLayout {
+    /// True on an iPad at regular width (full screen, or a wide Split View window).
+    ///
+    /// Large iPhones (Plus and Pro Max) also report regular width in landscape, but every iPhone
+    /// keeps the phone layout: tabs and push navigation in every orientation.
+    static func usesIPadLayout(_ horizontalSizeClass: UserInterfaceSizeClass?) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+    }
+}
+
 // MARK: - Form screen
 
 /// Wraps an add/edit form: navigation bar, title, Cancel and Save buttons,

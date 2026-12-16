@@ -503,6 +503,28 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertFalse(tabBar.buttons["More"].exists, "No More tab")
     }
 
+    /// Every iPhone keeps the phone layout in landscape. Plus and Pro Max models are regular width
+    /// sideways, which used to switch them to the iPad layout. Run on a Pro Max simulator to cover that.
+    func testIPhoneKeepsThePhoneLayoutInLandscape() throws {
+        guard !isFullWidthPad else { throw XCTSkip("iPhone layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5), "Still a bottom tab bar")
+        XCTAssertEqual(tabBar.buttons.count, 4, "No sidebar shortcuts and no More tab")
+        XCTAssertFalse(app.staticTexts["Select a Cocktail"].exists, "No list-and-detail columns")
+
+        let aviation = app.staticTexts["Aviation"]
+        XCTAssertTrue(aviation.waitForExistence(timeout: 3))
+        aviation.tap()
+        XCTAssertTrue(app.navigationBars["Aviation"].waitForExistence(timeout: 3), "The recipe opens")
+        XCTAssertFalse(app.navigationBars["My Cocktails"].exists, "It was pushed over the list, not shown beside it")
+    }
+
     /// On iPad, selecting a cocktail shows its recipe beside the list, and selecting another replaces it.
     func testIPadShowsTheSelectedCocktailBesideTheList() throws {
         guard isFullWidthPad else { throw XCTSkip("iPad layout only") }
