@@ -153,7 +153,8 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertFalse(app.staticTexts["Bourbon"].exists, "Search hides other styles")
     }
 
-    /// Adding a bottle on the My Bar tab lists it, and tapping it opens it for editing.
+    /// Adding a bottle on the My Bar tab lists it, and tapping it opens it for editing
+    /// (on iPad, tapping it shows the bottle on the right, and Edit opens the form).
     func testAddingABottleListsIt() throws {
         let app = XCUIApplication()
         app.launchArguments = ["-uiTesting"]
@@ -177,6 +178,11 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertTrue(app.staticTexts["No Type"].exists, "A bottle with no type is listed under No Type")
 
         row.tap()
+        if isFullWidthPad {
+            let bottle = app.navigationBars["Test Bottle"]
+            XCTAssertTrue(bottle.waitForExistence(timeout: 3), "The bottle shows in the right-hand column")
+            bottle.buttons["Edit"].tap()
+        }
         XCTAssertTrue(app.navigationBars["Edit Bottle"].waitForExistence(timeout: 3))
         app.navigationBars["Edit Bottle"].buttons["Cancel"].tap()
     }
@@ -288,10 +294,10 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         wait(for: [formClosed], timeout: 5)
         // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
         // and swiping the middle of the screen would scroll the recipe column instead.
-        let search = app.searchFields.firstMatch
-        XCTAssertTrue(search.waitForExistence(timeout: 3))
-        search.tap()
-        search.typeText("Tapped Old Fashioned")
+        let listSearch = app.searchFields.firstMatch
+        XCTAssertTrue(listSearch.waitForExistence(timeout: 3))
+        listSearch.tap()
+        listSearch.typeText("Tapped Old Fashioned")
         XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
     }
 
