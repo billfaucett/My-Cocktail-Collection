@@ -51,6 +51,7 @@
 		8AFAEAA72B91442C0000A087 /* MenusListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8AFAEAA62B91442C0000A087 /* MenusListView.swift */; };
 		A7C0FFEE0000000000000003 /* Inventory.swift in Sources */ = {isa = PBXBuildFile; fileRef = A7C0FFEE0000000000000002 /* Inventory.swift */; };
 		B0771E000000000000000003 /* InventoryListView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0771E000000000000000002 /* InventoryListView.swift */; };
+		C0FFEE1A2B3C4D5E6F700124 /* BottleDetailView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F700123 /* BottleDetailView.swift */; };
 		B0771E000000000000000005 /* AddEditBottleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B0771E000000000000000004 /* AddEditBottleView.swift */; };
 		C0FFEE1A2B3C4D5E6F700102 /* IngredientEditorView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F700101 /* IngredientEditorView.swift */; };
 		C0FFEE1A2B3C4D5E6F700104 /* PartSizeSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C0FFEE1A2B3C4D5E6F700103 /* PartSizeSettingsView.swift */; };
@@ -143,6 +144,7 @@
 		A7C0FFEE0000000000000002 /* Inventory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Inventory.swift; sourceTree = "<group>"; };
 		A7C0FFEE0000000000000004 /* CocktailRecipe 3.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "CocktailRecipe 3.xcdatamodel"; sourceTree = "<group>"; };
 		B0771E000000000000000002 /* InventoryListView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InventoryListView.swift; sourceTree = "<group>"; };
+		C0FFEE1A2B3C4D5E6F700123 /* BottleDetailView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BottleDetailView.swift; sourceTree = "<group>"; };
 		B0771E000000000000000004 /* AddEditBottleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AddEditBottleView.swift; sourceTree = "<group>"; };
 		B1570A110000000000000001 /* CocktailRecipe 2024-02-24.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "CocktailRecipe 2024-02-24.xcdatamodel"; sourceTree = "<group>"; };
 		B1570A110000000000000002 /* CocktailRecipe 2024-02-27.xcdatamodel */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcdatamodel; path = "CocktailRecipe 2024-02-27.xcdatamodel"; sourceTree = "<group>"; };
@@ -395,6 +397,7 @@
 				B0771E000000000000000004 /* AddEditBottleView.swift */,
 				C0FFEE1A2B3C4D5E6F700109 /* LabelScanSection.swift */,
 				B0771E000000000000000002 /* InventoryListView.swift */,
+				C0FFEE1A2B3C4D5E6F700123 /* BottleDetailView.swift */,
 			);
 			path = InventoryViews;
 			sourceTree = "<group>";
@@ -597,6 +600,7 @@
 				8AC142A92B8A6ACE002807F5 /* My_Cocktail_CollectionApp.swift in Sources */,
 				8AC142E92B8D57AD002807F5 /* SpiritListView.swift in Sources */,
 				B0771E000000000000000003 /* InventoryListView.swift in Sources */,
+				C0FFEE1A2B3C4D5E6F700124 /* BottleDetailView.swift in Sources */,
 				B0771E000000000000000005 /* AddEditBottleView.swift in Sources */,
 				C0FFEE1A2B3C4D5E6F70010A /* LabelScanSection.swift in Sources */,
 				57E1E5000000000000000002 /* StyleListView.swift in Sources */,

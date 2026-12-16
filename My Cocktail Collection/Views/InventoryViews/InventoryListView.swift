@@ -3,6 +3,7 @@
 //  My Cocktail Collection
 //
 //  The spirit inventory: every bottle on hand, grouped by family. Tap a bottle to edit it, or + to add one.
+//  On a full-width iPad, selecting a bottle shows it in a right-hand column (BottleDetailView).
 //
 
 import SwiftUI
@@ -48,89 +49,138 @@ struct InventoryListView: View {
     @State private var bottleToEdit: DB.Bottle?
     @State private var bottleToDelete: DB.Bottle?
     @State private var errorMessage: String?
+    /// The bottle shown in the right-hand column on a full-width iPad.
+    @State private var selection: AnyHashable?
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
+        if horizontalSizeClass == .regular {
+            // Full-width iPad: the list on the left, the selected bottle on the right.
+            NavigationSplitView {
+                bottleList(inSplitView: true)
+            } detail: {
+                NavigationStack {
+                    detailColumn
+                }
+            }
+        } else {
+            // iPhone and narrow iPad windows: the list, opening the edit form, as before.
+            NavigationStack {
+                bottleList(inSplitView: false)
+            }
+        }
+    }
+
+    /// The selected bottle, or a prompt to pick one.
+    @ViewBuilder
+    private var detailColumn: some View {
+        if let bottle = selectedBottle {
+            BottleDetailView(bottle: bottle)
+                .id(bottle.id)
+        } else {
+            ContentUnavailableView("Select a Bottle", systemImage: "cabinet",
+                                   description: Text("Choose a bottle from the list to see its details."))
+        }
+    }
+
+    /// The selected bottle, if it still exists. Looked up in the query so a deleted bottle
+    /// (here, from the bottle screen, or on another device) clears the right-hand column.
+    private var selectedBottle: DB.Bottle? {
+        guard let selection else { return nil }
+        return bottles.first { AnyHashable($0) == selection }
+    }
+
+    /// The list and everything attached to it. In the split view, rows select instead of opening the form.
+    @ViewBuilder
+    private func bottleList(inSplitView: Bool) -> some View {
         let visible = visibleBottles
 
-        NavigationStack {
-            ListScreen(
-                title,
-                isEmpty: visible.isEmpty,
-                emptyState: emptyState,
-                addLabel: "Add Bottle",
-                onAdd: { showAddBottle = true },
-                favoritesOnly: $favoritesOnly
-            ) {
-                ForEach(groups(of: visible), id: \.title) { group in
-                    Section {
-                        ForEach(group.bottles) { bottle in
-                            Button {
-                                bottleToEdit = bottle
-                            } label: {
+        ListScreen(
+            title,
+            isEmpty: visible.isEmpty,
+            emptyState: emptyState,
+            addLabel: "Add Bottle",
+            onAdd: { showAddBottle = true },
+            favoritesOnly: $favoritesOnly,
+            selection: inSplitView ? $selection : nil
+        ) {
+            ForEach(groups(of: visible), id: \.title) { group in
+                Section {
+                    ForEach(group.bottles) { bottle in
+                        Group {
+                            if inSplitView {
+                                // Selecting the row shows the bottle in the right-hand column.
                                 BottleRow(bottle: bottle)
-                            }
-                            .foregroundStyle(.primary)
-                            .deleteSwipeAction { bottleToDelete = bottle }
-                            .favoriteSwipeAction(isFavorite: bottle.isFavorite) {
-                                run { try BottleStore(context: context).setFavorite(!bottle.isFavorite, for: bottle) }
+                            } else {
+                                Button {
+                                    bottleToEdit = bottle
+                                } label: {
+                                    BottleRow(bottle: bottle)
+                                }
+                                .foregroundStyle(.primary)
                             }
                         }
-                    } header: {
-                        Label(group.title, systemImage: group.systemImage)
+                        .tag(AnyHashable(bottle))
+                        .deleteSwipeAction { bottleToDelete = bottle }
+                        .favoriteSwipeAction(isFavorite: bottle.isFavorite) {
+                            run { try BottleStore(context: context).setFavorite(!bottle.isFavorite, for: bottle) }
+                        }
                     }
+                } header: {
+                    Label(group.title, systemImage: group.systemImage)
                 }
-            } moreMenu: {
-                Picker(selection: $stockFilter) {
-                    ForEach(StockFilter.allCases) { filter in
-                        Label(filter.rawValue, systemImage: filter.systemImage).tag(filter)
-                    }
-                } label: {
-                    Label("Show", systemImage: "line.3.horizontal.decrease.circle")
+            }
+        } moreMenu: {
+            Picker(selection: $stockFilter) {
+                ForEach(StockFilter.allCases) { filter in
+                    Label(filter.rawValue, systemImage: filter.systemImage).tag(filter)
                 }
-                .pickerStyle(.inline)
+            } label: {
+                Label("Show", systemImage: "line.3.horizontal.decrease.circle")
+            }
+            .pickerStyle(.inline)
 
-                Picker(selection: $familyFilter) {
-                    Text("All Families").tag(nil as SpiritFamily?)
-                    ForEach(familiesInUse) { family in
-                        Label(family.displayName, systemImage: family.symbolName).tag(family as SpiritFamily?)
-                    }
+            Picker(selection: $familyFilter) {
+                Text("All Families").tag(nil as SpiritFamily?)
+                ForEach(familiesInUse) { family in
+                    Label(family.displayName, systemImage: family.symbolName).tag(family as SpiritFamily?)
+                }
+            } label: {
+                Label("Family", systemImage: "square.stack.3d.up")
+            }
+            .pickerStyle(.menu)
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button {
+                    showScanBottle = true
                 } label: {
-                    Label("Family", systemImage: "square.stack.3d.up")
-                }
-                .pickerStyle(.menu)
-            }
-            .toolbar {
-                ToolbarItem(placement: .topBarLeading) {
-                    Button {
-                        showScanBottle = true
-                    } label: {
-                        Label("Scan a Bottle", systemImage: "camera.viewfinder")
-                    }
+                    Label("Scan a Bottle", systemImage: "camera.viewfinder")
                 }
             }
-            .searchable(text: $searchText, prompt: "Search brands and types")
-            .sheet(isPresented: $showAddBottle) {
-                AddEditBottleView()
-            }
-            .sheet(isPresented: $showScanBottle) {
-                AddEditBottleView(scanOnAppear: true)
-            }
-            .sheet(item: $bottleToEdit) { bottle in
-                AddEditBottleView(bottle: bottle)
-            }
-            .confirmDelete($bottleToDelete, title: "Delete Bottle?") { bottle in
-                "\(bottle.brand) will be removed from My Bar."
-            } onDelete: { bottle in
-                run { try BottleStore(context: context).delete(bottle) }
-            }
-            .alert("Something Went Wrong", isPresented: Binding(
-                get: { errorMessage != nil },
-                set: { if !$0 { errorMessage = nil } }
-            )) {
-                Button("OK", role: .cancel) { }
-            } message: {
-                Text(errorMessage ?? "")
-            }
+        }
+        .searchable(text: $searchText, prompt: "Search brands and types")
+        .sheet(isPresented: $showAddBottle) {
+            AddEditBottleView()
+        }
+        .sheet(isPresented: $showScanBottle) {
+            AddEditBottleView(scanOnAppear: true)
+        }
+        .sheet(item: $bottleToEdit) { bottle in
+            AddEditBottleView(bottle: bottle)
+        }
+        .confirmDelete($bottleToDelete, title: "Delete Bottle?") { bottle in
+            "\(bottle.brand) will be removed from My Bar."
+        } onDelete: { bottle in
+            run { try BottleStore(context: context).delete(bottle) }
+        }
+        .alert("Something Went Wrong", isPresented: Binding(
+            get: { errorMessage != nil },
+            set: { if !$0 { errorMessage = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            Text(errorMessage ?? "")
         }
     }
 
