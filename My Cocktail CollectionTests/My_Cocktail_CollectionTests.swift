@@ -5041,6 +5041,17 @@ final class CollectionBackupTests: StoreTestCase {
         XCTAssertTrue(text.contains("\"name\" : \"Gimlet\""), "Readable, indented JSON")
     }
 
+    func testDatesAreWrittenToTheMillisecondAndReadBackExactly() throws {
+        let date = Date(timeIntervalSince1970: 1_797_532_258.4567)
+        let text = BackupDate.text(for: date)
+        XCTAssertEqual(text, "2026-12-17T18:30:58.457Z")
+        let readBack = try XCTUnwrap(BackupDate.date(from: text))
+        XCTAssertEqual(BackupDate.text(for: readBack), text, "Writing it again gives the same text")
+        XCTAssertEqual(readBack.timeIntervalSince1970, 1_797_532_258.457, accuracy: 0.000_001)
+        XCTAssertEqual(BackupDate.text(for: Date(timeIntervalSince1970: 1_797_532_258)), "2026-12-17T18:30:58.000Z")
+        XCTAssertNil(BackupDate.date(from: "2026-12-17T18:30:58Z"), "Only the backup's own format")
+    }
+
     func testTheFileIsNamedForTheDay() throws {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = .current

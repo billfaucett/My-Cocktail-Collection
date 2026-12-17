@@ -140,7 +140,7 @@ struct CollectionBackup: Codable, Equatable {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         encoder.dateEncodingStrategy = .custom { date, encoder in
             var container = encoder.singleValueContainer()
-            try container.encode(date.formatted(Self.dateFormat))
+            try container.encode(BackupDate.text(for: date))
         }
         return try encoder.encode(self)
     }
@@ -148,21 +148,49 @@ struct CollectionBackup: Codable, Equatable {
     static func decoded(from data: Data) throws -> CollectionBackup {
         let decoder = JSONDecoder()
         decoder.dateDecodingStrategy = .custom { decoder in
-            let text = try decoder.singleValueContainer().decode(String.self)
-            return try Date(text, strategy: dateFormat)
+            let container = try decoder.singleValueContainer()
+            let text = try container.decode(String.self)
+            guard let date = BackupDate.date(from: text) else {
+                throw DecodingError.dataCorruptedError(in: container, debugDescription: "Not a backup date: \(text)")
+            }
+            return date
         }
         return try decoder.decode(CollectionBackup.self, from: data)
     }
 
-    /// Dates as text to the millisecond, e.g. "2026-12-17T18:30:58.123Z", so the order things were
-    /// added is kept (the standard ISO 8601 encoding drops fractions of a second).
-    private static let dateFormat = Date.ISO8601FormatStyle(includingFractionalSeconds: true)
 
     /// Writes the backup to `folder` and returns the file's address.
     func write(to folder: URL) throws -> URL {
         let url = folder.appendingPathComponent(Self.fileName(on: createdAt))
         try encoded().write(to: url, options: .atomic)
         return url
+    }
+}
+
+// MARK: - Dates
+
+/// Dates in the backup as text to the millisecond, e.g. "2026-12-17T18:30:58.123Z", so the order things
+/// were added is kept (the standard ISO 8601 encoding drops fractions of a second).
+///
+/// Worked out from a whole number of milliseconds, so reading a date and writing it again always gives the
+/// same text. Formatting the fraction directly can turn .457 into .456, since .457 isn't exact in binary.
+enum BackupDate {
+    static func text(for date: Date) -> String {
+        let milliseconds = Int64((date.timeIntervalSince1970 * 1000).rounded())
+        let (seconds, fraction) = milliseconds.quotientAndRemainder(dividingBy: 1000)
+        let wholeSeconds = Date(timeIntervalSince1970: TimeInterval(seconds)).formatted(.iso8601) // "…T18:30:58Z"
+        let digits = String(fraction)
+        let threeDigits = String(repeating: "0", count: 3 - digits.count) + digits
+        return String(wholeSeconds.dropLast()) + "." + threeDigits + "Z"
+    }
+
+    static func date(from text: String) -> Date? {
+        let parts = text.split(separator: ".")
+        guard parts.count == 2, parts[1].count == 4, parts[1].hasSuffix("Z"),
+              let fraction = Int64(parts[1].dropLast()),
+              let wholeSeconds = try? Date(String(parts[0]) + "Z", strategy: .iso8601) else { return nil }
+        let milliseconds = Int64(wholeSeconds.timeIntervalSince1970) * 1000 + fraction
+        return Date(timeIntervalSince1970: TimeInterval(milliseconds) / 1000)
     }
 }
 
