@@ -383,7 +383,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
             app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
         }
         XCTAssertTrue(row("Version, [0-9]+(\\.[0-9]+)*").exists, "The version is shown")
-        XCTAssertTrue(row("Build, [0-9]+").exists, "The build number is shown")
+        XCTAssertTrue(row("Build, [0-9]+(\\.[0-9]+){0,2}").exists, "The build number is shown, e.g. 3 or 3.1")
         XCTAssertTrue(row("Data Model, [0-9]+\\.[0-9]+\\.[0-9]+").exists, "The data model version is shown")
     }
 

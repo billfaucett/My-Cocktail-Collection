@@ -2540,7 +2540,8 @@ final class AppInfoTests: XCTestCase {
     func testVersionComesFromTheBuildSettings() {
         XCTAssertNotEqual(AppInfo.version, "?")
         XCTAssertNotEqual(AppInfo.build, "?")
-        XCTAssertNotNil(Int(AppInfo.build), "The build number is a whole number")
+        // App Store build numbers are one to three whole numbers separated by periods, e.g. "3" or "3.1".
+        XCTAssertNotNil(AppInfo.build.wholeMatch(of: #/[0-9]+(\.[0-9]+){0,2}/#), "The build number is like 3 or 3.1")
     }
 }
 
@@ -4961,5 +4962,98 @@ final class CocktailShortcutTests: StoreTestCase {
         XCTAssertEqual(Set(ids).count, ids.count, "Every shortcut has its own customization ID")
         XCTAssertEqual(CocktailShortcut.template(.daiquiri).customizationID, "shortcut.template.daiquiri",
                        "IDs are stored in the tab customization, so they must not change")
+    }
+}
+
+// MARK: - Collection backup
+
+/// The backup file: everything that's yours, readable JSON, and nothing from libraries shared with you.
+final class CollectionBackupTests: StoreTestCase {
+    private var defaults: UserDefaults!
+    private let suiteName = "CollectionBackupTests"
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        try super.tearDownWithError()
+    }
+
+    @MainActor
+    func testTheBackupHasEverythingThatsYours() throws {
+        let bourbon = try style("Bourbon")
+        let photo = Data([1, 2, 3])
+        let oldFashioned = try CocktailStore(context: context).addCocktail(
+            name: "House Old Fashioned", baseStyle: bourbon,
+            rows: [IngredientInput(amount: 2, unit: .part, name: "Bourbon"), IngredientInput(amount: 0.25, unit: .part, name: "Simple Syrup")],
+            method: "Stir", rating: 9, isFavorite: true, template: .oldFashioned)
+        oldFashioned.photo = photo
+        try context.save()
+        _ = try BottleStore(context: context).addBottle(brand: "Buffalo Trace", style: bourbon, stock: .half, bottleCount: 2)
+        let menu = try MenuStore(context: context).addMenu(name: "Friday Night")
+        try MenuStore(context: context).add([oldFashioned], to: menu)
+        defaults.set(PartSize.oneAndAHalfOunces.rawValue, forKey: PartSize.storageKey)
+        BuiltInDeletions.record(BuiltInID.cocktail(named: "Negroni"), in: defaults)
+        AppStartup.addSampleSharedLibrary(to: context) // someone else's: left out
+
+        let backup = try CollectionBackup(context: context, defaults: defaults)
+
+        XCTAssertEqual(backup.formatVersion, CollectionBackup.currentFormatVersion)
+        let cocktail = try XCTUnwrap(backup.cocktails.first { $0.name == "House Old Fashioned" })
+        XCTAssertEqual(cocktail.baseSpiritTypeID, bourbon.id)
+        XCTAssertEqual(cocktail.ingredients.map(\.name), ["Bourbon", "Simple Syrup"], "Ingredients in recipe order")
+        XCTAssertEqual(cocktail.template, "oldFashioned")
+        XCTAssertEqual(cocktail.rating, 9)
+        XCTAssertTrue(cocktail.isFavorite)
+        XCTAssertEqual(cocktail.photo, photo, "Photos are included")
+        XCTAssertEqual(backup.bottles.map(\.brand), ["Buffalo Trace"])
+        XCTAssertEqual(backup.bottles.first?.spiritTypeID, bourbon.id)
+        XCTAssertEqual(backup.menus.map(\.name), ["Friday Night"])
+        XCTAssertEqual(backup.menus.first?.cocktailIDs, [oldFashioned.id])
+        XCTAssertTrue(backup.spiritTypes.contains { $0.id == bourbon.id && $0.isBuiltIn })
+        XCTAssertEqual(backup.settings.partSize, PartSize.oneAndAHalfOunces.rawValue)
+        XCTAssertEqual(backup.settings.deletedBuiltInIDs, [BuiltInID.cocktail(named: "Negroni")])
+
+        XCTAssertFalse(backup.cocktails.contains { $0.name == "Shared Sour" }, "Shared libraries aren't included")
+        XCTAssertFalse(backup.menus.contains { $0.name == "Bill's Party" })
+        XCTAssertEqual(backup.spiritTypes.filter { $0.name == "London Dry" }.count, 1, "Only your own London Dry")
+    }
+
+    func testTheFileReadsBackExactly() throws {
+        _ = try CocktailStore(context: context).addCocktail(name: "Gimlet", baseStyle: try style("London Dry"))
+        let backup = try CollectionBackup(context: context, defaults: defaults,
+                                          createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+        // Dates are kept to the millisecond, so compare what's written: reading the file and writing it
+        // again gives the same file, and nothing in it is lost on the way.
+        let data = try backup.encoded()
+        let readBack = try CollectionBackup.decoded(from: data)
+        XCTAssertEqual(try readBack.encoded(), data)
+        XCTAssertEqual(readBack.cocktails.map(\.name), ["Gimlet"])
+        XCTAssertEqual(readBack.cocktails.first?.dateAdded.timeIntervalSince1970 ?? 0,
+                       backup.cocktails.first?.dateAdded.timeIntervalSince1970 ?? -1, accuracy: 0.001)
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.contains("\"name\" : \"Gimlet\""), "Readable, indented JSON")
+    }
+
+    func testTheFileIsNamedForTheDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 23, minute: 30)))
+        XCTAssertEqual(CollectionBackup.fileName(on: date), "My Cocktail Collection Backup 2026-12-17.json",
+                       "The local date, even late in the evening")
+
+        let backup = try CollectionBackup(context: context, defaults: defaults, createdAt: date)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BackupTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try backup.write(to: folder)
+        XCTAssertEqual(url.lastPathComponent, "My Cocktail Collection Backup 2026-12-17.json")
+        XCTAssertEqual(try Data(contentsOf: url), try backup.encoded())
     }
 }
