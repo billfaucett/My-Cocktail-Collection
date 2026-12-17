@@ -3039,6 +3039,36 @@ final class LegacyImporterTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), seeded, "No duplicate classics")
     }
 
+    /// Duplicate classics left by the bug above (development only) are removed: the copies with their
+    /// own IDs go, the built-in with its fixed ID and recipes of your own stay.
+    func testDuplicateClassicsAreRemoved() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let seeded = try context.fetchCount(FetchDescriptor<DB.Cocktail>())
+        let classic = try XCTUnwrap(SeedData.classics.first).name
+        let store = CocktailStore(context: context)
+        let copy = try store.addCocktail(name: classic)
+        _ = try store.addCocktail(name: "House Sour")
+        XCTAssertNotEqual(copy.id, BuiltInID.cocktail(named: classic), "The copy has an ID of its own")
+
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 1)
+
+        let remaining = try context.fetch(FetchDescriptor<DB.Cocktail>())
+        XCTAssertEqual(remaining.count, seeded + 1, "Only the copy is removed")
+        XCTAssertEqual(remaining.filter { $0.name == classic }.map(\.id), [BuiltInID.cocktail(named: classic)],
+                       "The built-in with its fixed ID stays")
+        XCTAssertTrue(remaining.contains { $0.name == "House Sour" }, "Your own recipes stay")
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 0, "Nothing more to remove")
+    }
+
+    /// A classic's name on its own isn't a duplicate: without the built-in there, your copy is kept.
+    func testAClassicWithoutItsBuiltInIsKept() throws {
+        let classic = try XCTUnwrap(SeedData.classics.first).name
+        _ = try CocktailStore(context: context).addCocktail(name: classic)
+
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), 1)
+    }
+
     func testNoOldDatabaseMeansNothingToImport() throws {
         XCTAssertNil(try importer().importIfNeeded())
         XCTAssertTrue(importer().hasImported, "First launch is recorded, so a later old database is never imported")
