@@ -4118,6 +4118,57 @@ final class CloudSyncLedgerTests: XCTestCase {
         XCTAssertEqual(try ledgerB.bookkeeping(for: recordID(negroniA.id, .cocktail)), .init(needsUpload: false, hasSystemFields: true))
     }
 
+    // MARK: Deleted built-ins
+
+    @MainActor
+    func testABuiltInDeletedOnAnyDeviceIsNeverSent() throws {
+        let negroni = BuiltInID.cocktail(named: "Negroni")
+        let aviation = BuiltInID.cocktail(named: "Aviation")
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        let ledgerB = CloudSyncLedger(container: containerB, deletedBuiltIns: { [negroni] })
+
+        let saves = try ledgerB.localChanges().saves
+        XCTAssertFalse(saves.contains(recordID(negroni, .cocktail)), "The deleted Negroni isn't sent")
+        XCTAssertTrue(saves.contains(recordID(aviation, .cocktail)), "Other built-ins are")
+    }
+
+    /// A new device sends a built-in before it hears that you deleted it. The device that knows about
+    /// the deletion doesn't add it back, and deletes it from iCloud again; then the new device removes it.
+    @MainActor
+    func testABuiltInSentByANewDeviceIsDeletedFromICloudAgain() throws {
+        let negroni = BuiltInID.cocktail(named: "Negroni")
+        let negroniRecord = recordID(negroni, .cocktail)
+
+        // Device A deleted its Negroni before syncing, so it was never in iCloud.
+        let contextA = ModelContext(containerA)
+        try ModelSeeder.seedBuiltIns(context: contextA, defaults: nil)
+        let negroniA = try XCTUnwrap(try contextA.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.id == negroni })
+        contextA.delete(negroniA)
+        try contextA.save()
+        let ledgerA = CloudSyncLedger(container: containerA, deletedBuiltIns: { [negroni] })
+        try sendAll(ledgerA)
+
+        // Device B is new and hasn't heard about the deletion: it seeds and sends the Negroni.
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        let ledgerB = CloudSyncLedger(container: containerB, deletedBuiltIns: { [] })
+        let sentByB = try sendAll(ledgerB)
+        let negroniFromB = try XCTUnwrap(sentByB.first { $0.recordID == negroniRecord })
+
+        // Device A receives it: not added back, and deleted from iCloud again.
+        XCTAssertTrue(try ledgerA.applyFetched(modifications: [negroniFromB], deletions: []), "A deleted built-in arrived")
+        XCTAssertNil(try cocktail(negroni, in: containerA), "Not added back")
+        let changesA = try ledgerA.localChanges()
+        XCTAssertEqual(changesA.deletes, [negroniRecord], "Deleted from iCloud again")
+        XCTAssertEqual(changesA.saves, [])
+        try ledgerA.didDelete(negroniRecord)
+        XCTAssertTrue(try ledgerA.localChanges().isEmpty)
+
+        // Device B receives the deletion and removes its Negroni.
+        try ledgerB.applyFetched(modifications: [], deletions: [(recordID: negroniRecord, recordType: CloudRecordType.cocktail.rawValue)])
+        XCTAssertNil(try cocktail(negroni, in: containerB), "Gone on the new device too")
+        XCTAssertNotNil(try cocktail(BuiltInID.cocktail(named: "Aviation"), in: containerB), "Other built-ins stay")
+    }
+
     @MainActor
     func testAnEditOnBothDevicesSendsThisDevicesVersionAgain() throws {
         let ids = try addRecipe("Barrel Martini", in: containerA)

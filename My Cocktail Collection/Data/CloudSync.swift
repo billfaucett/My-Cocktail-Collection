@@ -17,6 +17,9 @@
 //    the two meet when this device sends.
 //  - If an item is new here but already in iCloud (a built-in on a second device), iCloud's version wins.
 //  - If an item changed on two devices, the change sent last wins (whole recipe, not field by field).
+//  - A built-in you deleted on any device (`BuiltInDeletions`) is never sent. If another device sends it
+//    anyway (a new device that hadn't heard about the deletion yet), it isn't added here, and this
+//    device deletes it from iCloud again.
 //  - Signing out of iCloud keeps your data on the device; it's sent again after signing in.
 //  - A library shared with you is kept apart from yours (its own `Library` row). Your changes to it are
 //    sent only if its owner lets you edit. If the owner stops sharing, it's removed from this device.
@@ -61,13 +64,19 @@ final class CloudSyncLedger {
     }
 
     private let container: ModelContainer
+    /// Built-ins you deleted on any device. Read each time it's needed, since the list grows when
+    /// another device reports a deletion.
+    private let deletedBuiltIns: () -> Set<UUID>
     /// The context the ledger is saving right now, so its own saves aren't mistaken for yours.
     private(set) var savingContext: ModelContext?
     /// Records that arrived before something they link to. They're applied again after each fetch.
     private(set) var waiting: [CKRecord.ID: CKRecord] = [:]
 
-    init(container: ModelContainer) {
+    /// - Parameter deletedBuiltIns: the built-ins you deleted; tests pass their own list.
+    init(container: ModelContainer,
+         deletedBuiltIns: @escaping () -> Set<UUID> = { BuiltInDeletions.builtInIDs(in: BuiltInDeletions.store) }) {
         self.container = container
+        self.deletedBuiltIns = deletedBuiltIns
     }
 
     // MARK: Your changes
@@ -83,8 +92,12 @@ final class CloudSyncLedger {
         let context = makeContext()
         var unmatched = try syncRecords(scope: scope, in: context)
         var changes = Changes()
+        let deleted: Set<UUID> = scope == .private ? deletedBuiltIns() : []
 
         for item in try localItems(scope: scope, in: context) {
+            // A built-in deleted on another device is never sent. If it's already in iCloud, its
+            // bookkeeping stays unmatched below, so it's deleted there.
+            if deleted.contains(item.id) { continue }
             let recordID = CKRecord.ID(recordName: item.id.uuidString, zoneID: item.zoneID)
             let touched = changed.map { changed in
                 changed.contains(item.modelID) || item.childIDs.contains(where: changed.contains)
@@ -212,8 +225,14 @@ final class CloudSyncLedger {
 
     /// Applies records and deletions fetched from iCloud: your own zones into My Library and My Bar,
     /// other people's zones into the library they shared with you.
-    func applyFetched(modifications: [CKRecord], deletions: [(recordID: CKRecord.ID, recordType: String)]) throws {
+    ///
+    /// Returns true when a built-in you deleted arrived (sent by a device that hadn't heard about the
+    /// deletion). It isn't added; call `localChanges` to delete it from iCloud again.
+    @discardableResult
+    func applyFetched(modifications: [CKRecord], deletions: [(recordID: CKRecord.ID, recordType: String)]) throws -> Bool {
         let context = makeContext()
+        let deleted = deletedBuiltIns()
+        var refusedDeletedBuiltIn = false
 
         // A shared library's share record says who owns it and whether you can edit it.
         for share in modifications.compactMap({ $0 as? CKShare }) where !Self.isOwn(share.recordID) {
@@ -229,6 +248,11 @@ final class CloudSyncLedger {
             .sorted(by: Self.inApplyOrder)
         for record in records {
             let sync = try syncRecord(for: record.recordID, in: context)
+            if Self.isOwn(record.recordID), let id = UUID(uuidString: record.recordID.recordName), deleted.contains(id) {
+                try refuseDeletedBuiltIn(record, id: id, sync: sync, in: context)
+                refusedDeletedBuiltIn = true
+                continue
+            }
             if sync?.needsUpload == true { continue } // This device's change is sent first.
             let library = Self.isOwn(record.recordID) ? nil : try findOrCreateLibrary(for: record.recordID.zoneID, in: context)
             try apply(record, sync: sync, library: library, in: context)
@@ -249,6 +273,7 @@ final class CloudSyncLedger {
         }
         try retryWaiting(in: context)
         try save(context)
+        return refusedDeletedBuiltIn
     }
 
     /// Applies again any records that were waiting for something they link to.
@@ -363,6 +388,18 @@ final class CloudSyncLedger {
         let sync = sync ?? insertSyncRecord(for: record, in: context)
         sync.systemFields = CloudSystemFields.encode(record)
         sync.needsUpload = false
+    }
+
+    /// A built-in you deleted arrived from iCloud. Keeps it out of this device and keeps its iCloud details
+    /// with no item, which `localChanges` reports as a deletion to send.
+    private func refuseDeletedBuiltIn(_ record: CKRecord, id: UUID, sync: DB.SyncRecord?, in context: ModelContext) throws {
+        if let type = CloudRecordType(rawValue: record.recordType) {
+            try CloudRecords.deleteItem(type: type, id: id, in: context)
+        }
+        let sync = sync ?? insertSyncRecord(for: record, in: context)
+        sync.systemFields = CloudSystemFields.encode(record)
+        sync.needsUpload = false
+        waiting[record.recordID] = nil
     }
 
     private func retryWaiting(in context: ModelContext) throws {
@@ -722,8 +759,12 @@ final class CloudSync: CKSyncEngineDelegate {
                     }
                 }
             case .fetchedRecordZoneChanges(let changes):
-                try ledger.applyFetched(modifications: changes.modifications.map(\.record),
-                                        deletions: changes.deletions.map { (recordID: $0.recordID, recordType: $0.recordType) })
+                let refusedDeletedBuiltIn = try ledger.applyFetched(
+                    modifications: changes.modifications.map(\.record),
+                    deletions: changes.deletions.map { (recordID: $0.recordID, recordType: $0.recordType) })
+                if refusedDeletedBuiltIn {
+                    queueLocalChanges(changed: nil) // Delete it from iCloud again.
+                }
             case .sentRecordZoneChanges(let sent):
                 try handleSent(sent, engine: syncEngine)
             case .didFetchChanges:

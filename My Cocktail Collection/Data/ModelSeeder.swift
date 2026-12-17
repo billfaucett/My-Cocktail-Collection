@@ -224,6 +224,12 @@ enum BuiltInDeletions {
         Set((defaults?.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:)))
     }
 
+    /// The deleted IDs that really are built-ins, so an ID of your own that got into the list can't
+    /// remove or hold back your own item.
+    static func builtInIDs(in defaults: UserDefaults?) -> Set<UUID> {
+        ids(in: defaults).intersection(cocktailIDs.union(styleIDs))
+    }
+
     static func record(_ id: UUID, in defaults: UserDefaults?) {
         guard let defaults else { return }
         var list = defaults.stringArray(forKey: key) ?? []
