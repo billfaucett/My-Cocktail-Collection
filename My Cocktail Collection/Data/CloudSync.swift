@@ -623,6 +623,7 @@ final class CloudSync: CKSyncEngineDelegate {
         pathMonitor.start(queue: DispatchQueue(label: "CloudSync.network"))
 
         let privateState = Self.loadState(from: Self.privateStateURL)
+        status.isDownloadingForFirstTime = FirstDownload.isNeeded(hasSyncedBefore: privateState != nil, defaults: .standard)
         privateEngine = CKSyncEngine(CKSyncEngine.Configuration(
             database: cloudContainer.privateCloudDatabase, stateSerialization: privateState, delegate: self))
         sharedEngine = CKSyncEngine(CKSyncEngine.Configuration(
@@ -769,6 +770,10 @@ final class CloudSync: CKSyncEngineDelegate {
                 try handleSent(sent, engine: syncEngine)
             case .didFetchChanges:
                 try ledger.retryWaiting()
+                if !isShared && status.isDownloadingForFirstTime {
+                    FirstDownload.markFinished(in: .standard)
+                    status.isDownloadingForFirstTime = false
+                }
                 updateStatusAfterSync()
             case .didSendChanges:
                 updateStatusAfterSync()

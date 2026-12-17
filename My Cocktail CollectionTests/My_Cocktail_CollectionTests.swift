@@ -4255,6 +4255,51 @@ final class CloudSyncStatusTests: XCTestCase {
 
 /// Part size follows you between devices through iCloud key-value storage (sync and sharing, step 2c).
 /// Two UserDefaults suites stand in for this device and iCloud.
+/// "Getting your recipes from iCloud…" on a new device's first download.
+final class FirstDownloadTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private let suiteName = "FirstDownloadTests"
+
+    override func setUpWithError() throws {
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+    }
+
+    func testANewDeviceNeedsItsFirstDownloadUntilItFinishes() {
+        XCTAssertTrue(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults))
+        XCTAssertTrue(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults), "Still needed after a relaunch")
+        FirstDownload.markFinished(in: defaults)
+        XCTAssertFalse(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults))
+    }
+
+    func testADeviceThatSyncedBeforeIsAlreadyFinished() {
+        XCTAssertFalse(FirstDownload.isNeeded(hasSyncedBefore: true, defaults: defaults), "An update, not a new device")
+        XCTAssertTrue(defaults.bool(forKey: FirstDownload.key), "Remembered from now on")
+    }
+
+    @MainActor
+    func testTheNoticeShowsOnlyWhileTheFirstDownloadRuns() {
+        let status = CloudSyncStatus()
+        status.isDownloadingForFirstTime = true
+        for state: CloudSyncState in [.checking, .syncing] {
+            status.state = state
+            XCTAssertTrue(status.showsFirstDownload, "Shown while \(state.title)")
+        }
+        for state: CloudSyncState in [.off, .notSignedIn, .unavailable, .upToDate(Date()), .problem(CloudSyncState.offlineMessage)] {
+            status.state = state
+            XCTAssertFalse(status.showsFirstDownload, "Hidden while \(state.title)")
+        }
+        status.state = .syncing
+        status.isDownloadingForFirstTime = false
+        XCTAssertFalse(status.showsFirstDownload, "Hidden once the first download is done")
+    }
+}
+
 final class SettingsSyncTests: XCTestCase {
     private var local: UserDefaults!
     private var cloud: UserDefaults!

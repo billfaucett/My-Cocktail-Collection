@@ -106,6 +106,37 @@ final class CloudSyncStatus {
     var state: CloudSyncState = .off
     /// Something to tell you once, e.g. that a library is no longer shared with you.
     var notice: String?
+    /// True while a new device (or a fresh install) downloads your collection from iCloud for the first time.
+    var isDownloadingForFirstTime = false
+
+    /// Whether to show "Getting your recipes from iCloud…": only while that first download is running,
+    /// not when you're signed out, offline or iCloud isn't available.
+    var showsFirstDownload: Bool {
+        isDownloadingForFirstTime && (state == .checking || state == .syncing)
+    }
+}
+
+/// Whether this device has finished its first download from iCloud. Remembered on this device only,
+/// so each new device shows "Getting your recipes from iCloud…" until its own download is done.
+enum FirstDownload {
+    static let key = "FinishedFirstICloudDownload"
+
+    /// At launch: true when this device has never finished downloading your collection. A device that
+    /// synced before this was remembered (an update, not a new device) counts as finished.
+    static func isNeeded(hasSyncedBefore: Bool, defaults: UserDefaults) -> Bool {
+        if defaults.bool(forKey: key) {
+            return false
+        }
+        if hasSyncedBefore {
+            markFinished(in: defaults)
+            return false
+        }
+        return true
+    }
+
+    static func markFinished(in defaults: UserDefaults) {
+        defaults.set(true, forKey: key)
+    }
 }
 
 // MARK: - Settings sync
