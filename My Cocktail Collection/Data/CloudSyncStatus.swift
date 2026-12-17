@@ -116,6 +116,67 @@ final class CloudSyncStatus {
     }
 }
 
+// MARK: - Joining iCloud
+
+/// Which iCloud database a build syncs with. Builds run from Xcode (Debug) use Development; TestFlight
+/// and App Store builds (Release) use Production. The two never share data, so a device that switches
+/// between them must send its collection to the one it's now using.
+enum SyncEnvironment: String {
+    case development
+    case production
+
+    static var current: SyncEnvironment {
+        #if DEBUG
+        return .development
+        #else
+        return .production
+        #endif
+    }
+}
+
+/// How this device joins iCloud when sync starts.
+enum SyncStart: Equatable {
+    /// Same environment as last time: carry on where sync left off.
+    case continueAsBefore
+    /// Joining an environment for the first time with a collection of its own (your recipes, bottles or
+    /// menus): keep everything, forget what was sent, and send it all, this device's versions winning
+    /// over what's in iCloud.
+    case joinWithThisDevicesCollection
+    /// Joining an environment with nothing of yours, only the built-ins (a new device): start afresh and
+    /// take what's in iCloud, so your edited classics there aren't replaced by unedited ones.
+    case joinAsNewDevice
+
+    /// Where the environment of the last sync is remembered, on this device only.
+    static let environmentKey = "SyncEnvironment"
+
+    /// - Parameter hasCollectionOfItsOwn: the device has items of yours beyond the built-ins
+    ///   (see `SyncStart.hasCollectionOfItsOwn(in:)`).
+    static func decide(current: SyncEnvironment, remembered: SyncEnvironment?, hasCollectionOfItsOwn: Bool) -> SyncStart {
+        if remembered == current {
+            return .continueAsBefore
+        }
+        return hasCollectionOfItsOwn ? .joinWithThisDevicesCollection : .joinAsNewDevice
+    }
+}
+
+/// Whether this device is joining iCloud with its own collection (see `SyncStart`). Remembered on this
+/// device until the first full send finishes, so closing the app partway doesn't end it early.
+enum JoinWithOwnCollection {
+    static let key = "SyncJoiningWithOwnCollection"
+
+    static func isActive(in defaults: UserDefaults) -> Bool {
+        defaults.bool(forKey: key)
+    }
+
+    static func begin(in defaults: UserDefaults) {
+        defaults.set(true, forKey: key)
+    }
+
+    static func finish(in defaults: UserDefaults) {
+        defaults.removeObject(forKey: key)
+    }
+}
+
 /// Whether this device has finished its first download from iCloud. Remembered on this device only,
 /// so each new device shows "Getting your recipes from iCloud…" until its own download is done.
 enum FirstDownload {

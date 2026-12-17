@@ -15,7 +15,10 @@
 //  - Anything you save is sent. The ledger notices saves from every context except its own.
 //  - A change arriving from iCloud doesn't overwrite a change here that's still waiting to be sent;
 //    the two meet when this device sends.
-//  - If an item is new here but already in iCloud (a built-in on a second device), iCloud's version wins.
+//  - If an item is new here but already in iCloud (a built-in on a second device), iCloud's version wins,
+//    except while joining with this device's own collection (`SyncStart`), when this device's wins.
+//  - Switching between Xcode (Development) and TestFlight (Production) builds keeps everything on the
+//    device and sends it all to the environment now in use. Nothing on the device is deleted by joining.
 //  - If an item changed on two devices, the change sent last wins (whole recipe, not field by field).
 //  - A built-in you deleted on any device (`BuiltInDeletions`) is never sent. If another device sends it
 //    anyway (a new device that hadn't heard about the deletion yet), it isn't added here, and this
@@ -67,6 +70,9 @@ final class CloudSyncLedger {
     /// Built-ins you deleted on any device. Read each time it's needed, since the list grows when
     /// another device reports a deletion.
     private let deletedBuiltIns: () -> Set<UUID>
+    /// True while joining iCloud with this device's own collection: when iCloud already has an item this
+    /// device is sending, this device's version is sent on top instead of taking iCloud's.
+    var keepsThisDevicesVersions = false
     /// The context the ledger is saving right now, so its own saves aren't mistaken for yours.
     private(set) var savingContext: ModelContext?
     /// Records that arrived before something they link to. They're applied again after each fetch.
@@ -189,14 +195,15 @@ final class CloudSyncLedger {
         switch error.code {
         case .serverRecordChanged:
             guard let server = error.serverRecord else { return .resend }
-            if sync?.systemFields == nil {
+            if sync?.systemFields == nil && !keepsThisDevicesVersions {
                 // New on this device but already in iCloud, e.g. a built-in added by another device.
                 let library = isOwn ? nil : try findOrCreateLibrary(for: server.recordID.zoneID, in: context)
                 try apply(server, sync: sync, library: library, in: context)
                 try save(context)
                 return .drop
             }
-            // Changed here and on another device: send this device's version on top of iCloud's.
+            // Changed here and on another device, or joining with this device's collection:
+            // send this device's version on top of iCloud's.
             sync?.systemFields = CloudSystemFields.encode(server)
             try save(context)
             return .resend
@@ -543,6 +550,25 @@ final class CloudSyncLedger {
     }
 }
 
+// MARK: - Joining iCloud
+
+extension SyncStart {
+    /// True when My Library or My Bar has anything of yours beyond the built-ins: a recipe or spirit type
+    /// you added, a bottle or a menu. A new device has only the built-ins, so iCloud's versions win there.
+    static func hasCollectionOfItsOwn(in context: ModelContext) throws -> Bool {
+        let builtInCocktails = BuiltInDeletions.cocktailIDs
+        let builtInStyles = BuiltInDeletions.styleIDs
+        let cocktails = try context.fetch(FetchDescriptor<DB.Cocktail>()).filter { $0.library == nil }
+        let styles = try context.fetch(FetchDescriptor<DB.SpiritStyle>()).filter { $0.library == nil }
+        let menus = try context.fetch(FetchDescriptor<DB.Menu>()).filter { $0.library == nil }
+        let bottleCount = try context.fetchCount(FetchDescriptor<DB.Bottle>())
+        return cocktails.contains { !builtInCocktails.contains($0.id) }
+            || styles.contains { !builtInStyles.contains($0.id) }
+            || !menus.isEmpty
+            || bottleCount > 0
+    }
+}
+
 // MARK: - Sync engines
 
 @MainActor
@@ -568,7 +594,9 @@ final class CloudSync: CKSyncEngineDelegate {
         guard current == nil else { return }
         let sync = CloudSync(container: container)
         current = sync
-        sync.start()
+        // If the check fails, assume it has: keeping this device's versions can't lose anything here.
+        let hasCollectionOfItsOwn = (try? SyncStart.hasCollectionOfItsOwn(in: ModelContext(container))) ?? true
+        sync.start(hasCollectionOfItsOwn: hasCollectionOfItsOwn)
     }
 
     /// Fetches and sends now, from the Sync Now button in Settings.
@@ -610,7 +638,7 @@ final class CloudSync: CKSyncEngineDelegate {
         [privateEngine, sharedEngine].compactMap { $0 }
     }
 
-    private func start() {
+    private func start(hasCollectionOfItsOwn: Bool) {
         let cloudContainer = CKContainer(identifier: CloudSchema.containerIdentifier)
         self.cloudContainer = cloudContainer
         status.state = .checking
@@ -622,8 +650,14 @@ final class CloudSync: CKSyncEngineDelegate {
         }
         pathMonitor.start(queue: DispatchQueue(label: "CloudSync.network"))
 
+        let defaults = UserDefaults.standard
+        let hasSyncedBefore = Self.loadState(from: Self.privateStateURL) != nil
+        status.isDownloadingForFirstTime = FirstDownload.isNeeded(hasSyncedBefore: hasSyncedBefore, defaults: defaults)
+        let remembered = defaults.string(forKey: SyncStart.environmentKey).flatMap(SyncEnvironment.init(rawValue:))
+        joinICloud(SyncStart.decide(current: .current, remembered: remembered, hasCollectionOfItsOwn: hasCollectionOfItsOwn))
+        ledger.keepsThisDevicesVersions = JoinWithOwnCollection.isActive(in: defaults)
+
         let privateState = Self.loadState(from: Self.privateStateURL)
-        status.isDownloadingForFirstTime = FirstDownload.isNeeded(hasSyncedBefore: privateState != nil, defaults: .standard)
         privateEngine = CKSyncEngine(CKSyncEngine.Configuration(
             database: cloudContainer.privateCloudDatabase, stateSerialization: privateState, delegate: self))
         sharedEngine = CKSyncEngine(CKSyncEngine.Configuration(
@@ -649,6 +683,30 @@ final class CloudSync: CKSyncEngineDelegate {
         }
     }
 
+    /// Prepares to join iCloud, before the sync engines start. Joining keeps every item on the device; it
+    /// only forgets what was sent and where the engines had got to, so this environment is fetched afresh
+    /// and everything is sent to it. Libraries shared with you are removed and come back from that
+    /// environment, as when you sign out of iCloud. Only a device with its own collection keeps its versions.
+    private func joinICloud(_ start: SyncStart) {
+        let defaults = UserDefaults.standard
+        if start != .continueAsBefore {
+            do {
+                try ledger.resetAll(scope: .private)
+                try ledger.resetAll(scope: .shared)
+                try? FileManager.default.removeItem(at: Self.privateStateURL)
+                try? FileManager.default.removeItem(at: Self.sharedStateURL)
+                if start == .joinWithThisDevicesCollection {
+                    JoinWithOwnCollection.begin(in: defaults)
+                }
+            } catch {
+                // Nothing was lost; it tries again next launch because the environment isn't remembered yet.
+                Self.log.error("Couldn't prepare to join iCloud: \(error.localizedDescription)")
+                return
+            }
+        }
+        defaults.set(SyncEnvironment.current.rawValue, forKey: SyncStart.environmentKey)
+    }
+
     private func networkChanged(isOnline: Bool) {
         guard let next = status.state.afterNetworkChange(isOnline: isOnline) else { return }
         status.state = next
@@ -672,6 +730,15 @@ final class CloudSync: CKSyncEngineDelegate {
         } catch {
             status.state = .unavailable
         }
+    }
+
+    /// Joining with this device's collection ends once everything has been sent; normal sync rules apply after.
+    private func finishJoiningIfEverythingWasSent() {
+        guard ledger.keepsThisDevicesVersions, let privateEngine,
+              privateEngine.state.pendingRecordZoneChanges.isEmpty,
+              privateEngine.state.pendingDatabaseChanges.isEmpty else { return }
+        ledger.keepsThisDevicesVersions = false
+        JoinWithOwnCollection.finish(in: .standard)
     }
 
     /// Up to date once nothing is waiting to be sent; otherwise say why it's waiting.
@@ -776,6 +843,7 @@ final class CloudSync: CKSyncEngineDelegate {
                 }
                 updateStatusAfterSync()
             case .didSendChanges:
+                finishJoiningIfEverythingWasSent()
                 updateStatusAfterSync()
             case .willFetchChanges, .willSendChanges:
                 if status.state != .notSignedIn { status.state = .syncing }
