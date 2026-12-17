@@ -3017,9 +3017,34 @@ final class LegacyImporterTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.ImportRecord>()), 1)
     }
 
+    /// A new device, or a fresh install, has no old database at first launch. The old Core Data code then
+    /// creates one and seeds the classics into it. The next launch must not import those: they would
+    /// duplicate the built-ins already in the new database (seen on simulators as every classic twice).
+    func testAFreshInstallNeverImportsTheOldDatabaseCreatedLater() throws {
+        // First launch: no old database yet, then the built-ins are seeded as usual.
+        XCTAssertNil(try importer().importIfNeeded(), "Nothing to import on first launch")
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let seeded = try context.fetchCount(FetchDescriptor<DB.Cocktail>())
+        XCTAssertGreaterThan(seeded, 0)
+
+        // The old Core Data code creates its database and seeds classics into it.
+        try makeLegacyStore(version: "CocktailRecipe 3") { old in
+            for seed in SeedData.classics.prefix(3) {
+                _ = self.drink(seed.name, base: nil, ingredients: seed.ingredients.joined(separator: "\n"), in: old)
+            }
+        }
+
+        // Second launch.
+        XCTAssertNil(try importer().importIfNeeded(), "The old database made after first launch is never imported")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), seeded, "No duplicate classics")
+    }
+
     func testNoOldDatabaseMeansNothingToImport() throws {
         XCTAssertNil(try importer().importIfNeeded())
-        XCTAssertFalse(importer().hasImported)
+        XCTAssertTrue(importer().hasImported, "First launch is recorded, so a later old database is never imported")
+        let record = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.ImportRecord>()).first)
+        XCTAssertFalse(record.broughtSomethingOver, "The About screen shows nothing for it")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), 0)
     }
 
     func testOldDatabaseIsNeverModified() throws {

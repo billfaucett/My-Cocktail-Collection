@@ -49,15 +49,26 @@ struct LegacyImporter {
         NSPersistentContainer.defaultDirectoryURL().appendingPathComponent("CocktailRecipe.sqlite")
     }
 
-    /// True once an import has completed into this database.
+    /// True once this database has been checked for an old one: either an import completed, or there
+    /// was nothing to import (a fresh install or a new device).
     var hasImported: Bool {
         ((try? context.fetchCount(FetchDescriptor<DB.ImportRecord>())) ?? 0) > 0
     }
 
     /// Imports if there's an old database and it hasn't been imported yet. Returns nil when there was nothing to do.
+    ///
+    /// Only the first launch counts. With no old database then (a fresh install or a new device), it records
+    /// that there was nothing to import, so an old database that appears later is never imported. The app
+    /// still opens the old Core Data database and seeds classics into it, and importing those would
+    /// duplicate the built-ins already here.
     @discardableResult
     func importIfNeeded() throws -> ImportSummary? {
-        guard !hasImported, FileManager.default.fileExists(atPath: legacyStoreURL.path) else { return nil }
+        guard !hasImported else { return nil }
+        guard FileManager.default.fileExists(atPath: legacyStoreURL.path) else {
+            context.insert(DB.ImportRecord(cocktailCount: 0, bottleCount: 0, menuCount: 0))
+            try context.save()
+            return nil
+        }
         return try runImport()
     }
 
@@ -267,5 +278,12 @@ struct LegacyImporter {
     private static func clean(_ text: String?, fallback: String) -> String {
         let trimmed = (text ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? fallback : trimmed
+    }
+}
+
+extension DB.ImportRecord {
+    /// False for the record of a first launch with nothing to import (a fresh install or a new device).
+    var broughtSomethingOver: Bool {
+        cocktailCount + bottleCount + menuCount > 0
     }
 }

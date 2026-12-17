@@ -41,7 +41,7 @@ struct AboutView: View {
                 LabeledContent("Spirit Types You Added", value: "\(styles.filter { !$0.isBuiltIn }.count)")
             }
 
-            if let record = imports.first {
+            if let record = imports.first, record.broughtSomethingOver {
                 Section {
                     LabeledContent("Brought Over", value: record.completedAt.formatted(date: .abbreviated, time: .shortened))
                     LabeledContent("From Before", value: AboutView.importSummary(record))
