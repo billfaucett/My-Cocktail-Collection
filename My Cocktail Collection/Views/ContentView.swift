@@ -26,8 +26,9 @@ enum AppSection: Hashable {
 /// shows a tab bar at the top that the user can turn into a sidebar.
 ///
 /// The sidebar also has shortcuts to the cocktail list already filtered: Favorites, each template,
-/// and each base spirit family in use. They are only added when the window is regular width (a
-/// full-width iPad), so the iPhone and narrow iPad windows keep exactly four tabs. On a compact
+/// and each base spirit family in use. They are only added on an iPad at regular width, so every
+/// iPhone (even a Pro Max in landscape, which is regular width) and narrow iPad windows keep
+/// exactly four tabs. On a compact
 /// tab bar, extra tabs would otherwise appear behind a "More" tab.
 struct ContentView: View {
     @Environment(\.managedObjectContext) var context
@@ -63,7 +64,7 @@ struct ContentView: View {
             .customizationID("spirits")
             .customizationBehavior(.disabled, for: .sidebar, .tabBar)
 
-            if horizontalSizeClass == .regular {
+            if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
                 TabSection("Cocktail Shortcuts") {
                     shortcutTab(.favorites)
                 }
@@ -89,7 +90,7 @@ struct ContentView: View {
         }
         .onChange(of: horizontalSizeClass) { _, sizeClass in
             // The shortcuts go away in a narrow window. If one was open, fall back to Cocktails.
-            if sizeClass != .regular, case .cocktailShortcut = selection {
+            if !AdaptiveLayout.usesIPadLayout(sizeClass), case .cocktailShortcut = selection {
                 selection = .cocktails
             }
         }

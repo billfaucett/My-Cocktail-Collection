@@ -54,7 +54,7 @@ struct InventoryListView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
             // Full-width iPad: the list on the left, the selected bottle on the right.
             NavigationSplitView {
                 bottleList(inSplitView: true)

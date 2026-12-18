@@ -9,6 +9,7 @@ import SwiftUI
 import SwiftData
 
 /// A cocktail's recipe, in parts. Shown pushed from the cocktail list, or from a library shared with you.
+/// On a wide iPad recipe column it uses two columns: photo and details, then ingredients and method.
 /// For a shared recipe: no favorite (favorites are yours), editing only if its owner allows it, and
 /// Copy to My Cocktails.
 struct CocktailDetailView: View {
@@ -54,74 +55,40 @@ struct CocktailDetailView: View {
         }
     }
 
+    /// True when the recipe column is wide enough for two columns (a full-width iPad in landscape).
+    /// iPhone always uses one column, even a Pro Max in landscape.
+    @State private var isWide = false
+
+    /// Wide enough for photo and details beside ingredients and method.
+    private static let twoColumnWidth: CGFloat = 700
+
     private var recipe: some View {
-        List {
-            Section {
-                Thumbnail(data: cocktail.photo, placeholder: .cocktail, size: Theme.ImageSize.detail, cornerRadius: Theme.Radius.detail)
-                    .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
-            }
-
-            Section("Details") {
-                LabeledContent("Base Spirit", value: baseSpiritText)
-                if let template = cocktail.template {
-                    LabeledContent {
-                        TemplateInline(template: template)
-                    } label: {
-                        Text("Template")
+        Group {
+            if isWide {
+                // Two lists side by side, each scrolling on its own, so a whole recipe fits on screen.
+                HStack(spacing: 0) {
+                    List {
+                        photoSection
+                        detailsSection
                     }
-                    .accessibilityHint(template.formula)
-                }
-                LabeledContent("Source", value: cocktail.source.displayName)
-                if let sharedLibrary {
-                    LabeledContent("Library", value: sharedLibrary.name)
-                }
-            }
-
-            Section {
-                if cocktail.orderedIngredients.isEmpty {
-                    Text("No ingredients added yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    ForEach(cocktail.orderedIngredients) { ingredient in
-                        ConvertedIngredientRow(text: ingredient.displayText,
-                                               converted: partSize.converted(ingredient),
-                                               isSecondary: ingredient.isGarnish)
+                    List {
+                        ingredientsSection
+                        methodSection
                     }
                 }
-            } header: {
-                HStack {
-                    Text("Ingredients")
-                    Spacer()
-                    // A quick way to switch the part size without leaving the recipe.
-                    SwiftUI.Menu {
-                        Picker("Part Size", selection: $partSize) {
-                            ForEach(PartSize.allCases) { size in
-                                Text(size.displayName).tag(size)
-                            }
-                        }
-                    } label: {
-                        Label(partSize == .off ? "Parts" : partSize.displayName,
-                              systemImage: "ruler")
-                            .font(.caption)
-                            .textCase(nil)
-                    }
-                    .accessibilityLabel("Part Size")
-                }
-            } footer: {
-                if cocktail.needsIngredientReview && canEdit {
-                    Label("Some ingredients couldn't be read clearly. Tap Edit to check them.", systemImage: "exclamationmark.triangle")
+            } else {
+                List {
+                    photoSection
+                    detailsSection
+                    ingredientsSection
+                    methodSection
                 }
             }
-
-            Section("How to Make") {
-                if cocktail.method.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                    Text("No directions added yet.")
-                        .foregroundStyle(.secondary)
-                } else {
-                    Text(cocktail.method)
-                }
-            }
+        }
+        .onGeometryChange(for: Bool.self) { geometry in
+            UIDevice.current.userInterfaceIdiom == .pad && geometry.size.width >= Self.twoColumnWidth
+        } action: { wide in
+            isWide = wide
         }
         .navigationTitle(cocktail.name)
         .toolbar {
@@ -203,6 +170,87 @@ struct CocktailDetailView: View {
     private var baseSpiritText: String {
         guard let style = cocktail.baseStyle else { return "None" }
         return style.name == style.family.displayName ? style.name : "\(style.name) · \(style.family.displayName)"
+    }
+
+    // MARK: Sections
+
+    /// The photo, centred.
+    private var photoSection: some View {
+        Section {
+            Thumbnail(data: cocktail.photo, placeholder: .cocktail, size: Theme.ImageSize.detail, cornerRadius: Theme.Radius.detail)
+                .frame(maxWidth: .infinity)
+            .listRowBackground(Color.clear)
+        }
+    }
+
+    /// Base spirit, template, source, and the library for a shared recipe.
+    private var detailsSection: some View {
+        Section("Details") {
+            LabeledContent("Base Spirit", value: baseSpiritText)
+            if let template = cocktail.template {
+                LabeledContent {
+                    TemplateInline(template: template)
+                } label: {
+                    Text("Template")
+                }
+                .accessibilityHint(template.formula)
+            }
+            LabeledContent("Source", value: cocktail.source.displayName)
+            if let sharedLibrary {
+                LabeledContent("Library", value: sharedLibrary.name)
+            }
+        }
+    }
+
+    /// The ingredients, with a quick switch for the part size.
+    private var ingredientsSection: some View {
+        Section {
+            if cocktail.orderedIngredients.isEmpty {
+                Text("No ingredients added yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                ForEach(cocktail.orderedIngredients) { ingredient in
+                    ConvertedIngredientRow(text: ingredient.displayText,
+                                           converted: partSize.converted(ingredient),
+                                           isSecondary: ingredient.isGarnish)
+                }
+            }
+        } header: {
+            HStack {
+                Text("Ingredients")
+                Spacer()
+                // A quick way to switch the part size without leaving the recipe.
+                SwiftUI.Menu {
+                    Picker("Part Size", selection: $partSize) {
+                        ForEach(PartSize.allCases) { size in
+                            Text(size.displayName).tag(size)
+                        }
+                    }
+                } label: {
+                    Label(partSize == .off ? "Parts" : partSize.displayName,
+                          systemImage: "ruler")
+                        .font(.caption)
+                        .textCase(nil)
+                }
+                .accessibilityLabel("Part Size")
+            }
+        } footer: {
+            if cocktail.needsIngredientReview && canEdit {
+                Label("Some ingredients couldn't be read clearly. Tap Edit to check them.", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    /// How to make it.
+    private var methodSection: some View {
+        Section("How to Make") {
+            if cocktail.method.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("No directions added yet.")
+                    .foregroundStyle(.secondary)
+            } else {
+                Text(cocktail.method)
+            }
+        }
     }
 
     private func run(_ action: () throws -> Void) {

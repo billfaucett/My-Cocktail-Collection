@@ -14,6 +14,7 @@ import SwiftUI
 /// Settings for how recipes are shown. Changes apply straight away.
 struct PartSizeSettingsView: View {
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.modelContext) private var context
     @AppStorage(PartSize.storageKey) private var partSize = PartSize.off
     private var syncStatus = CloudSyncStatus.shared
     /// Who My Library is shared with, once checked ("Not shared", "Shared with 2 people").
@@ -103,6 +104,17 @@ struct PartSizeSettingsView: View {
                     } footer: {
                         Text("Libraries other people share with you are kept apart from yours. They disappear if their owner stops sharing.")
                     }
+                }
+
+                Section {
+                    ShareLink(item: CollectionBackupFile(container: context.container),
+                              preview: SharePreview(CollectionBackup.fileName())) {
+                        Label("Back Up Collection", systemImage: "externaldrive.badge.icloud")
+                    }
+                } header: {
+                    Text("Backup")
+                } footer: {
+                    Text("Saves your cocktails, spirit types, My Bar, menus and settings, with photos, to one file. Keep it in Files or anywhere you like. Libraries shared with you aren't included.")
                 }
 
                 Section {

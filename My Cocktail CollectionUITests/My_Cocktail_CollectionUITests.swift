@@ -292,13 +292,19 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         app.navigationBars["Add Cocktail"].buttons["Save"].tap()
         let formClosed = expectation(for: NSPredicate(format: "exists == false"), evaluatedWith: app.navigationBars["Add Cocktail"])
         wait(for: [formClosed], timeout: 5)
-        // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
-        // and swiping the middle of the screen would scroll the recipe column instead.
-        let listSearch = app.searchFields.firstMatch
-        XCTAssertTrue(listSearch.waitForExistence(timeout: 3))
-        listSearch.tap()
-        listSearch.typeText("Tapped Old Fashioned")
-        XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
+        if isFullWidthPad {
+            // Search rather than scroll: on a full-width iPad the list is the narrow left-hand column,
+            // and swiping the middle of the screen would scroll the recipe column instead.
+            let listSearch = app.searchFields.firstMatch
+            XCTAssertTrue(listSearch.waitForExistence(timeout: 5))
+            listSearch.tap()
+            listSearch.typeText("Tapped Old Fashioned")
+            XCTAssertTrue(app.staticTexts["Tapped Old Fashioned"].waitForExistence(timeout: 3), "The cocktail is saved and listed")
+        } else {
+            // On iPhone the list's search field can be tucked away after the form closes, so scroll
+            // the list instead, as this test always did.
+            XCTAssertTrue(scrollTo(app.staticTexts["Tapped Old Fashioned"], in: app, maxSwipes: 10).exists, "The cocktail is saved and listed")
+        }
     }
 
     /// An ingredient that isn't in the list can be added from the search field, then given an amount.
@@ -377,7 +383,7 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
             app.staticTexts.matching(NSPredicate(format: "label MATCHES %@", pattern)).firstMatch
         }
         XCTAssertTrue(row("Version, [0-9]+(\\.[0-9]+)*").exists, "The version is shown")
-        XCTAssertTrue(row("Build, [0-9]+").exists, "The build number is shown")
+        XCTAssertTrue(row("Build, [0-9]+(\\.[0-9]+){0,2}").exists, "The build number is shown, e.g. 3 or 3.1")
         XCTAssertTrue(row("Data Model, [0-9]+\\.[0-9]+\\.[0-9]+").exists, "The data model version is shown")
     }
 
@@ -501,6 +507,28 @@ final class My_Cocktail_CollectionUITests: XCTestCase {
         XCTAssertTrue(tabBar.waitForExistence(timeout: 5))
         XCTAssertEqual(tabBar.buttons.count, 4, "Cocktails, My Bar, Menus and Spirits")
         XCTAssertFalse(tabBar.buttons["More"].exists, "No More tab")
+    }
+
+    /// Every iPhone keeps the phone layout in landscape. Plus and Pro Max models are regular width
+    /// sideways, which used to switch them to the iPad layout. Run on a Pro Max simulator to cover that.
+    func testIPhoneKeepsThePhoneLayoutInLandscape() throws {
+        guard !isFullWidthPad else { throw XCTSkip("iPhone layout only") }
+        let app = XCUIApplication()
+        app.launchArguments = ["-uiTesting"]
+        app.launch()
+        XCUIDevice.shared.orientation = .landscapeLeft
+        defer { XCUIDevice.shared.orientation = .portrait }
+
+        let tabBar = app.tabBars.firstMatch
+        XCTAssertTrue(tabBar.waitForExistence(timeout: 5), "Still a bottom tab bar")
+        XCTAssertEqual(tabBar.buttons.count, 4, "No sidebar shortcuts and no More tab")
+        XCTAssertFalse(app.staticTexts["Select a Cocktail"].exists, "No list-and-detail columns")
+
+        let aviation = app.staticTexts["Aviation"]
+        XCTAssertTrue(aviation.waitForExistence(timeout: 3))
+        aviation.tap()
+        XCTAssertTrue(app.navigationBars["Aviation"].waitForExistence(timeout: 3), "The recipe opens")
+        XCTAssertFalse(app.navigationBars["My Cocktails"].exists, "It was pushed over the list, not shown beside it")
     }
 
     /// On iPad, selecting a cocktail shows its recipe beside the list, and selecting another replaces it.

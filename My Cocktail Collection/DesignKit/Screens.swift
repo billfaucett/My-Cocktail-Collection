@@ -7,6 +7,19 @@
 
 import SwiftUI
 
+// MARK: - iPad layout
+
+/// Decides when screens use the iPad layout: sidebar shortcuts and list-and-detail columns.
+enum AdaptiveLayout {
+    /// True on an iPad at regular width (full screen, or a wide Split View window).
+    ///
+    /// Large iPhones (Plus and Pro Max) also report regular width in landscape, but every iPhone
+    /// keeps the phone layout: tabs and push navigation in every orientation.
+    static func usesIPadLayout(_ horizontalSizeClass: UserInterfaceSizeClass?) -> Bool {
+        UIDevice.current.userInterfaceIdiom == .pad && horizontalSizeClass == .regular
+    }
+}
+
 // MARK: - Form screen
 
 /// Wraps an add/edit form: navigation bar, title, Cancel and Save buttons,
@@ -185,6 +198,7 @@ struct ListScreen<Content: View, MoreItems: View>: View {
                 }
             }
         }
+        .firstDownloadNotice()
         .navigationTitle(title)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -229,6 +243,39 @@ extension ListScreen where MoreItems == EmptyView {
     ) {
         self.init(title, isEmpty: isEmpty, emptyState: emptyState, addLabel: addLabel, onAdd: onAdd,
                   favoritesOnly: favoritesOnly, selection: selection, content: content, moreMenu: { EmptyView() })
+    }
+}
+
+// MARK: - First download from iCloud
+
+extension View {
+    /// Shows "Getting your recipes from iCloud…" along the bottom while a new device downloads your
+    /// collection for the first time, so the built-in classics on their own don't look like a new start.
+    func firstDownloadNotice() -> some View {
+        modifier(FirstDownloadNotice())
+    }
+}
+
+private struct FirstDownloadNotice: ViewModifier {
+    private var status = CloudSyncStatus.shared
+
+    func body(content: Content) -> some View {
+        content.safeAreaInset(edge: .bottom) {
+            if status.showsFirstDownload {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("Getting your recipes from iCloud…")
+                        .font(.subheadline)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.bottom, 8)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .accessibilityElement(children: .combine)
+            }
+        }
+        .animation(.default, value: status.showsFirstDownload)
     }
 }
 

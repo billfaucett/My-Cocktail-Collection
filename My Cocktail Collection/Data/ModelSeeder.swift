@@ -51,6 +51,32 @@ enum ModelSeeder {
         }
     }
 
+    /// Removes extra copies of built-in recipes from My Library: a cocktail with a built-in's name but not
+    /// its fixed ID, when the copy with the fixed ID is there too. Such copies came from importing an old
+    /// database created after first launch, fixed in `LegacyImporter.importIfNeeded`. Returns how many
+    /// were removed. The copies have their own IDs, so removing them never touches the built-in in iCloud.
+    ///
+    /// For development: a recipe of your own with exactly a classic's name would be removed too, so only
+    /// debug builds offer it (Cocktails › … › Remove Duplicate Classics).
+    @discardableResult
+    static func removeDuplicateBuiltInCocktails(context: ModelContext) throws -> Int {
+        let builtInNames = Set((SeedData.classics + SeedData.favorites).map { BuiltInID.key($0.name) })
+        let mine = try context.fetch(FetchDescriptor<DB.Cocktail>()).filter { $0.library == nil }
+        let ids = Set(mine.map(\.id))
+        var removed = 0
+        for cocktail in mine where builtInNames.contains(BuiltInID.key(cocktail.name)) {
+            let fixed = BuiltInID.cocktail(named: cocktail.name)
+            if cocktail.id != fixed && ids.contains(fixed) {
+                context.delete(cocktail)
+                removed += 1
+            }
+        }
+        if removed > 0 {
+            try context.saveOrUndo()
+        }
+        return removed
+    }
+
     /// Gives built-in spirit types and recipes in My Library their fixed IDs (see `BuiltInID`), for databases
     /// made before IDs were fixed, or built-ins copied in by the old-database import. Matching is by name.
     /// If two items share a built-in's name, the oldest gets the ID. Safe to run at every launch.
@@ -196,6 +222,12 @@ enum BuiltInDeletions {
 
     static func ids(in defaults: UserDefaults?) -> Set<UUID> {
         Set((defaults?.stringArray(forKey: key) ?? []).compactMap(UUID.init(uuidString:)))
+    }
+
+    /// The deleted IDs that really are built-ins, so an ID of your own that got into the list can't
+    /// remove or hold back your own item.
+    static func builtInIDs(in defaults: UserDefaults?) -> Set<UUID> {
+        ids(in: defaults).intersection(cocktailIDs.union(styleIDs))
     }
 
     static func record(_ id: UUID, in defaults: UserDefaults?) {

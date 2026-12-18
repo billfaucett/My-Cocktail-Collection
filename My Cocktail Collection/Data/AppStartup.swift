@@ -5,7 +5,8 @@
 //  Data model refactor, phase 5: prepares the new SwiftData database when the app launches.
 //  On first launch it copies the old data in (LegacyImporter), then adds any missing built-ins.
 //  This runs before any screen appears, so nothing is writing to the old database while it's copied.
-//  Then iCloud sync starts (not in tests).
+//  Settings sync starts first, so seeding knows which built-ins you deleted; then iCloud sync starts
+//  (neither in tests).
 //
 
 import Foundation
@@ -24,14 +25,19 @@ enum AppStartup {
         } catch {
             fatalError("The cocktail database couldn't be created: \(error)")
         }
-        prepare(container.mainContext, isUITesting: isUITesting)
-        if !isUITesting && !isRunningTests {
-            CloudSync.start(container: container)
+        let syncsWithICloud = !isUITesting && !isRunningTests
+        if syncsWithICloud {
+            // Before seeding, so a new device leaves out the built-ins you deleted if iCloud has already
+            // sent that list. If it arrives later, they're removed then.
             SettingsSync.start {
                 // Another device deleted a built-in: remove it here too.
                 try? ModelSeeder.removeDeletedBuiltIns(context: container.mainContext,
                                                        deleted: BuiltInDeletions.ids(in: .standard))
             }
+        }
+        prepare(container.mainContext, isUITesting: isUITesting)
+        if syncsWithICloud {
+            CloudSync.start(container: container)
         }
         return container
     }

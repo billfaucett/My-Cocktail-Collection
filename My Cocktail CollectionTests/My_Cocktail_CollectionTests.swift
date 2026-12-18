@@ -2540,7 +2540,8 @@ final class AppInfoTests: XCTestCase {
     func testVersionComesFromTheBuildSettings() {
         XCTAssertNotEqual(AppInfo.version, "?")
         XCTAssertNotEqual(AppInfo.build, "?")
-        XCTAssertNotNil(Int(AppInfo.build), "The build number is a whole number")
+        // App Store build numbers are one to three whole numbers separated by periods, e.g. "3" or "3.1".
+        XCTAssertNotNil(AppInfo.build.wholeMatch(of: #/[0-9]+(\.[0-9]+){0,2}/#), "The build number is like 3 or 3.1")
     }
 }
 
@@ -3017,9 +3018,64 @@ final class LegacyImporterTests: XCTestCase {
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.ImportRecord>()), 1)
     }
 
+    /// A new device, or a fresh install, has no old database at first launch. The old Core Data code then
+    /// creates one and seeds the classics into it. The next launch must not import those: they would
+    /// duplicate the built-ins already in the new database (seen on simulators as every classic twice).
+    func testAFreshInstallNeverImportsTheOldDatabaseCreatedLater() throws {
+        // First launch: no old database yet, then the built-ins are seeded as usual.
+        XCTAssertNil(try importer().importIfNeeded(), "Nothing to import on first launch")
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let seeded = try context.fetchCount(FetchDescriptor<DB.Cocktail>())
+        XCTAssertGreaterThan(seeded, 0)
+
+        // The old Core Data code creates its database and seeds classics into it.
+        try makeLegacyStore(version: "CocktailRecipe 3") { old in
+            for seed in SeedData.classics.prefix(3) {
+                _ = self.drink(seed.name, base: nil, ingredients: seed.ingredients.joined(separator: "\n"), in: old)
+            }
+        }
+
+        // Second launch.
+        XCTAssertNil(try importer().importIfNeeded(), "The old database made after first launch is never imported")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), seeded, "No duplicate classics")
+    }
+
+    /// Duplicate classics left by the bug above (development only) are removed: the copies with their
+    /// own IDs go, the built-in with its fixed ID and recipes of your own stay.
+    func testDuplicateClassicsAreRemoved() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        let seeded = try context.fetchCount(FetchDescriptor<DB.Cocktail>())
+        let classic = try XCTUnwrap(SeedData.classics.first).name
+        let store = CocktailStore(context: context)
+        let copy = try store.addCocktail(name: classic)
+        _ = try store.addCocktail(name: "House Sour")
+        XCTAssertNotEqual(copy.id, BuiltInID.cocktail(named: classic), "The copy has an ID of its own")
+
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 1)
+
+        let remaining = try context.fetch(FetchDescriptor<DB.Cocktail>())
+        XCTAssertEqual(remaining.count, seeded + 1, "Only the copy is removed")
+        XCTAssertEqual(remaining.filter { $0.name == classic }.map(\.id), [BuiltInID.cocktail(named: classic)],
+                       "The built-in with its fixed ID stays")
+        XCTAssertTrue(remaining.contains { $0.name == "House Sour" }, "Your own recipes stay")
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 0, "Nothing more to remove")
+    }
+
+    /// A classic's name on its own isn't a duplicate: without the built-in there, your copy is kept.
+    func testAClassicWithoutItsBuiltInIsKept() throws {
+        let classic = try XCTUnwrap(SeedData.classics.first).name
+        _ = try CocktailStore(context: context).addCocktail(name: classic)
+
+        XCTAssertEqual(try ModelSeeder.removeDuplicateBuiltInCocktails(context: context), 0)
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), 1)
+    }
+
     func testNoOldDatabaseMeansNothingToImport() throws {
         XCTAssertNil(try importer().importIfNeeded())
-        XCTAssertFalse(importer().hasImported)
+        XCTAssertTrue(importer().hasImported, "First launch is recorded, so a later old database is never imported")
+        let record = try XCTUnwrap(try context.fetch(FetchDescriptor<DB.ImportRecord>()).first)
+        XCTAssertFalse(record.broughtSomethingOver, "The About screen shows nothing for it")
+        XCTAssertEqual(try context.fetchCount(FetchDescriptor<DB.Cocktail>()), 0)
     }
 
     func testOldDatabaseIsNeverModified() throws {
@@ -4063,6 +4119,122 @@ final class CloudSyncLedgerTests: XCTestCase {
         XCTAssertEqual(try ledgerB.bookkeeping(for: recordID(negroniA.id, .cocktail)), .init(needsUpload: false, hasSystemFields: true))
     }
 
+    // MARK: Joining iCloud with this device's collection
+
+    /// Switching environments forgets what was sent but keeps every item, and queues them all to send.
+    @MainActor
+    func testForgettingWhatWasSentKeepsEverythingAndSendsItAgain() throws {
+        let ids = try addRecipe("Barrel Martini", in: containerA)
+        let ledger = CloudSyncLedger(container: containerA)
+        try sendAll(ledger)
+        XCTAssertTrue(try ledger.localChanges().isEmpty)
+
+        try ledger.resetAll(scope: .private)
+
+        XCTAssertNotNil(try cocktail(ids.cocktail, in: containerA), "The recipe is still on the device")
+        let saves = try ledger.localChanges().saves
+        XCTAssertTrue(saves.contains(recordID(ids.cocktail, .cocktail)), "It's sent again")
+        XCTAssertTrue(saves.contains(recordID(ids.style, .style)))
+    }
+
+    /// Your iPhone joins Production, where a new iPad already put the unedited classics: the iPhone's
+    /// edited Negroni goes on top, and stays on the iPhone.
+    @MainActor
+    func testJoiningWithThisDevicesCollectionSendsItsVersionOverICloud() throws {
+        let negroni = BuiltInID.cocktail(named: "Negroni")
+        let negroniRecord = recordID(negroni, .cocktail)
+
+        // The iPad (A) is new: it sent the unedited classics.
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerA), defaults: nil)
+        let ledgerA = CloudSyncLedger(container: containerA)
+        let sentByA = try sendAll(ledgerA)
+        let inICloud = try XCTUnwrap(sentByA.first { $0.recordID == negroniRecord })
+
+        // The iPhone (B) has your edited Negroni and joins with its own collection.
+        let contextB = ModelContext(containerB)
+        try ModelSeeder.seedBuiltIns(context: contextB, defaults: nil)
+        try XCTUnwrap(try contextB.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.id == negroni }).method = "Our house method"
+        try contextB.save()
+        let ledgerB = CloudSyncLedger(container: containerB)
+        ledgerB.keepsThisDevicesVersions = true
+        _ = try ledgerB.localChanges()
+        let fromB = try XCTUnwrap(try ledgerB.record(for: negroniRecord))
+
+        let error = CKError(.serverRecordChanged, userInfo: [CKRecordChangedErrorServerRecordKey: inICloud])
+        XCTAssertEqual(try ledgerB.resolveFailedSave(fromB, error: error), .resend, "This device's version goes on top")
+        XCTAssertEqual(try cocktail(negroni, in: containerB)?.method, "Our house method", "Kept on the iPhone")
+        XCTAssertEqual(try ledgerB.record(for: negroniRecord)?["method"] as? String, "Our house method")
+        XCTAssertEqual(try ledgerB.bookkeeping(for: negroniRecord), .init(needsUpload: true, hasSystemFields: true),
+                       "Sent again with iCloud's details, so it replaces iCloud's version")
+    }
+
+    /// While joining, anything only in iCloud is added to the device; nothing on the device is removed.
+    @MainActor
+    func testJoiningAddsWhatsOnlyInICloud() throws {
+        let theirs = try addRecipe("Barrel Martini", in: containerA)
+        let records = try sendAll(CloudSyncLedger(container: containerA))
+        let mine = try addRecipe("House Gimlet", in: containerB)
+        let ledgerB = CloudSyncLedger(container: containerB)
+        ledgerB.keepsThisDevicesVersions = true
+        _ = try ledgerB.localChanges()
+
+        try ledgerB.applyFetched(modifications: records, deletions: [])
+
+        XCTAssertNotNil(try cocktail(theirs.cocktail, in: containerB), "Added from iCloud")
+        XCTAssertNotNil(try cocktail(mine.cocktail, in: containerB), "This device's own recipe stays")
+    }
+
+    // MARK: Deleted built-ins
+
+    @MainActor
+    func testABuiltInDeletedOnAnyDeviceIsNeverSent() throws {
+        let negroni = BuiltInID.cocktail(named: "Negroni")
+        let aviation = BuiltInID.cocktail(named: "Aviation")
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        let ledgerB = CloudSyncLedger(container: containerB, deletedBuiltIns: { [negroni] })
+
+        let saves = try ledgerB.localChanges().saves
+        XCTAssertFalse(saves.contains(recordID(negroni, .cocktail)), "The deleted Negroni isn't sent")
+        XCTAssertTrue(saves.contains(recordID(aviation, .cocktail)), "Other built-ins are")
+    }
+
+    /// A new device sends a built-in before it hears that you deleted it. The device that knows about
+    /// the deletion doesn't add it back, and deletes it from iCloud again; then the new device removes it.
+    @MainActor
+    func testABuiltInSentByANewDeviceIsDeletedFromICloudAgain() throws {
+        let negroni = BuiltInID.cocktail(named: "Negroni")
+        let negroniRecord = recordID(negroni, .cocktail)
+
+        // Device A deleted its Negroni before syncing, so it was never in iCloud.
+        let contextA = ModelContext(containerA)
+        try ModelSeeder.seedBuiltIns(context: contextA, defaults: nil)
+        let negroniA = try XCTUnwrap(try contextA.fetch(FetchDescriptor<DB.Cocktail>()).first { $0.id == negroni })
+        contextA.delete(negroniA)
+        try contextA.save()
+        let ledgerA = CloudSyncLedger(container: containerA, deletedBuiltIns: { [negroni] })
+        try sendAll(ledgerA)
+
+        // Device B is new and hasn't heard about the deletion: it seeds and sends the Negroni.
+        try ModelSeeder.seedBuiltIns(context: ModelContext(containerB), defaults: nil)
+        let ledgerB = CloudSyncLedger(container: containerB, deletedBuiltIns: { [] })
+        let sentByB = try sendAll(ledgerB)
+        let negroniFromB = try XCTUnwrap(sentByB.first { $0.recordID == negroniRecord })
+
+        // Device A receives it: not added back, and deleted from iCloud again.
+        XCTAssertTrue(try ledgerA.applyFetched(modifications: [negroniFromB], deletions: []), "A deleted built-in arrived")
+        XCTAssertNil(try cocktail(negroni, in: containerA), "Not added back")
+        let changesA = try ledgerA.localChanges()
+        XCTAssertEqual(changesA.deletes, [negroniRecord], "Deleted from iCloud again")
+        XCTAssertEqual(changesA.saves, [])
+        try ledgerA.didDelete(negroniRecord)
+        XCTAssertTrue(try ledgerA.localChanges().isEmpty)
+
+        // Device B receives the deletion and removes its Negroni.
+        try ledgerB.applyFetched(modifications: [], deletions: [(recordID: negroniRecord, recordType: CloudRecordType.cocktail.rawValue)])
+        XCTAssertNil(try cocktail(negroni, in: containerB), "Gone on the new device too")
+        XCTAssertNotNil(try cocktail(BuiltInID.cocktail(named: "Aviation"), in: containerB), "Other built-ins stay")
+    }
+
     @MainActor
     func testAnEditOnBothDevicesSendsThisDevicesVersionAgain() throws {
         let ids = try addRecipe("Barrel Martini", in: containerA)
@@ -4149,6 +4321,110 @@ final class CloudSyncStatusTests: XCTestCase {
 
 /// Part size follows you between devices through iCloud key-value storage (sync and sharing, step 2c).
 /// Two UserDefaults suites stand in for this device and iCloud.
+/// "Getting your recipes from iCloud…" on a new device's first download.
+final class FirstDownloadTests: XCTestCase {
+    private var defaults: UserDefaults!
+    private let suiteName = "FirstDownloadTests"
+
+    override func setUpWithError() throws {
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+    }
+
+    func testANewDeviceNeedsItsFirstDownloadUntilItFinishes() {
+        XCTAssertTrue(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults))
+        XCTAssertTrue(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults), "Still needed after a relaunch")
+        FirstDownload.markFinished(in: defaults)
+        XCTAssertFalse(FirstDownload.isNeeded(hasSyncedBefore: false, defaults: defaults))
+    }
+
+    func testADeviceThatSyncedBeforeIsAlreadyFinished() {
+        XCTAssertFalse(FirstDownload.isNeeded(hasSyncedBefore: true, defaults: defaults), "An update, not a new device")
+        XCTAssertTrue(defaults.bool(forKey: FirstDownload.key), "Remembered from now on")
+    }
+
+    @MainActor
+    func testTheNoticeShowsOnlyWhileTheFirstDownloadRuns() {
+        let status = CloudSyncStatus()
+        status.isDownloadingForFirstTime = true
+        for state: CloudSyncState in [.checking, .syncing] {
+            status.state = state
+            XCTAssertTrue(status.showsFirstDownload, "Shown while \(state.title)")
+        }
+        for state: CloudSyncState in [.off, .notSignedIn, .unavailable, .upToDate(Date()), .problem(CloudSyncState.offlineMessage)] {
+            status.state = state
+            XCTAssertFalse(status.showsFirstDownload, "Hidden while \(state.title)")
+        }
+        status.state = .syncing
+        status.isDownloadingForFirstTime = false
+        XCTAssertFalse(status.showsFirstDownload, "Hidden once the first download is done")
+    }
+}
+
+/// How a device joins iCloud: carrying on, joining with its own collection, or joining as a new device.
+final class SyncStartTests: StoreTestCase {
+    func testTheSameEnvironmentCarriesOn() {
+        XCTAssertEqual(SyncStart.decide(current: .production, remembered: .production, hasCollectionOfItsOwn: true), .continueAsBefore)
+        XCTAssertEqual(SyncStart.decide(current: .development, remembered: .development, hasCollectionOfItsOwn: false), .continueAsBefore)
+    }
+
+    func testADeviceWithYourCollectionJoinsWithItsOwnVersions() {
+        XCTAssertEqual(SyncStart.decide(current: .production, remembered: .development, hasCollectionOfItsOwn: true),
+                       .joinWithThisDevicesCollection, "Switched from an Xcode build to TestFlight")
+        XCTAssertEqual(SyncStart.decide(current: .development, remembered: .production, hasCollectionOfItsOwn: true),
+                       .joinWithThisDevicesCollection, "And back")
+        XCTAssertEqual(SyncStart.decide(current: .production, remembered: nil, hasCollectionOfItsOwn: true),
+                       .joinWithThisDevicesCollection, "First run of this version on a phone with your recipes")
+    }
+
+    func testADeviceWithOnlyBuiltInsJoinsAsANewDevice() {
+        XCTAssertEqual(SyncStart.decide(current: .production, remembered: nil, hasCollectionOfItsOwn: false), .joinAsNewDevice,
+                       "A new iPad takes what's in iCloud")
+        XCTAssertEqual(SyncStart.decide(current: .production, remembered: .development, hasCollectionOfItsOwn: false), .joinAsNewDevice)
+    }
+
+    func testOnlyTheBuiltInsIsntACollectionOfItsOwn() throws {
+        try ModelSeeder.seedBuiltIns(context: context, defaults: nil)
+        XCTAssertFalse(try SyncStart.hasCollectionOfItsOwn(in: context))
+    }
+
+    func testARecipeOfYourOwnIsACollection() throws {
+        _ = try CocktailStore(context: context).addCocktail(name: "House Sour")
+        XCTAssertTrue(try SyncStart.hasCollectionOfItsOwn(in: context))
+    }
+
+    func testABottleMenuOrSpiritTypeOfYourOwnIsACollection() throws {
+        _ = try BottleStore(context: context).addBottle(brand: "Buffalo Trace", style: nil)
+        XCTAssertTrue(try SyncStart.hasCollectionOfItsOwn(in: context))
+        try context.delete(model: DB.Bottle.self)
+        try context.save()
+
+        _ = try MenuStore(context: context).addMenu(name: "Friday Night")
+        XCTAssertTrue(try SyncStart.hasCollectionOfItsOwn(in: context))
+        try context.delete(model: DB.Menu.self)
+        try context.save()
+
+        _ = try StyleStore(context: context).addStyle(name: "Overproof Rum", family: .rum)
+        XCTAssertTrue(try SyncStart.hasCollectionOfItsOwn(in: context))
+    }
+
+    func testJoiningIsRememberedUntilItFinishes() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "SyncStartTests"))
+        defaults.removePersistentDomain(forName: "SyncStartTests")
+        defer { defaults.removePersistentDomain(forName: "SyncStartTests") }
+        XCTAssertFalse(JoinWithOwnCollection.isActive(in: defaults))
+        JoinWithOwnCollection.begin(in: defaults)
+        XCTAssertTrue(JoinWithOwnCollection.isActive(in: defaults))
+        JoinWithOwnCollection.finish(in: defaults)
+        XCTAssertFalse(JoinWithOwnCollection.isActive(in: defaults))
+    }
+}
+
 final class SettingsSyncTests: XCTestCase {
     private var local: UserDefaults!
     private var cloud: UserDefaults!
@@ -4810,5 +5086,109 @@ final class CocktailShortcutTests: StoreTestCase {
         XCTAssertEqual(Set(ids).count, ids.count, "Every shortcut has its own customization ID")
         XCTAssertEqual(CocktailShortcut.template(.daiquiri).customizationID, "shortcut.template.daiquiri",
                        "IDs are stored in the tab customization, so they must not change")
+    }
+}
+
+// MARK: - Collection backup
+
+/// The backup file: everything that's yours, readable JSON, and nothing from libraries shared with you.
+final class CollectionBackupTests: StoreTestCase {
+    private var defaults: UserDefaults!
+    private let suiteName = "CollectionBackupTests"
+
+    override func setUpWithError() throws {
+        try super.setUpWithError()
+        defaults = try XCTUnwrap(UserDefaults(suiteName: suiteName))
+        defaults.removePersistentDomain(forName: suiteName)
+    }
+
+    override func tearDownWithError() throws {
+        defaults.removePersistentDomain(forName: suiteName)
+        defaults = nil
+        try super.tearDownWithError()
+    }
+
+    @MainActor
+    func testTheBackupHasEverythingThatsYours() throws {
+        let bourbon = try style("Bourbon")
+        let photo = Data([1, 2, 3])
+        let oldFashioned = try CocktailStore(context: context).addCocktail(
+            name: "House Old Fashioned", baseStyle: bourbon,
+            rows: [IngredientInput(amount: 2, unit: .part, name: "Bourbon"), IngredientInput(amount: 0.25, unit: .part, name: "Simple Syrup")],
+            method: "Stir", rating: 9, isFavorite: true, template: .oldFashioned)
+        oldFashioned.photo = photo
+        try context.save()
+        _ = try BottleStore(context: context).addBottle(brand: "Buffalo Trace", style: bourbon, stock: .half, bottleCount: 2)
+        let menu = try MenuStore(context: context).addMenu(name: "Friday Night")
+        try MenuStore(context: context).add([oldFashioned], to: menu)
+        defaults.set(PartSize.oneAndAHalfOunces.rawValue, forKey: PartSize.storageKey)
+        BuiltInDeletions.record(BuiltInID.cocktail(named: "Negroni"), in: defaults)
+        AppStartup.addSampleSharedLibrary(to: context) // someone else's: left out
+
+        let backup = try CollectionBackup(context: context, defaults: defaults)
+
+        XCTAssertEqual(backup.formatVersion, CollectionBackup.currentFormatVersion)
+        let cocktail = try XCTUnwrap(backup.cocktails.first { $0.name == "House Old Fashioned" })
+        XCTAssertEqual(cocktail.baseSpiritTypeID, bourbon.id)
+        XCTAssertEqual(cocktail.ingredients.map(\.name), ["Bourbon", "Simple Syrup"], "Ingredients in recipe order")
+        XCTAssertEqual(cocktail.template, "oldFashioned")
+        XCTAssertEqual(cocktail.rating, 9)
+        XCTAssertTrue(cocktail.isFavorite)
+        XCTAssertEqual(cocktail.photo, photo, "Photos are included")
+        XCTAssertEqual(backup.bottles.map(\.brand), ["Buffalo Trace"])
+        XCTAssertEqual(backup.bottles.first?.spiritTypeID, bourbon.id)
+        XCTAssertEqual(backup.menus.map(\.name), ["Friday Night"])
+        XCTAssertEqual(backup.menus.first?.cocktailIDs, [oldFashioned.id])
+        XCTAssertTrue(backup.spiritTypes.contains { $0.id == bourbon.id && $0.isBuiltIn })
+        XCTAssertEqual(backup.settings.partSize, PartSize.oneAndAHalfOunces.rawValue)
+        XCTAssertEqual(backup.settings.deletedBuiltInIDs, [BuiltInID.cocktail(named: "Negroni")])
+
+        XCTAssertFalse(backup.cocktails.contains { $0.name == "Shared Sour" }, "Shared libraries aren't included")
+        XCTAssertFalse(backup.menus.contains { $0.name == "Bill's Party" })
+        XCTAssertEqual(backup.spiritTypes.filter { $0.name == "London Dry" }.count, 1, "Only your own London Dry")
+    }
+
+    func testTheFileReadsBackExactly() throws {
+        _ = try CocktailStore(context: context).addCocktail(name: "Gimlet", baseStyle: try style("London Dry"))
+        let backup = try CollectionBackup(context: context, defaults: defaults,
+                                          createdAt: Date(timeIntervalSince1970: 1_800_000_000))
+
+        // Dates are kept to the millisecond, so compare what's written: reading the file and writing it
+        // again gives the same file, and nothing in it is lost on the way.
+        let data = try backup.encoded()
+        let readBack = try CollectionBackup.decoded(from: data)
+        XCTAssertEqual(try readBack.encoded(), data)
+        XCTAssertEqual(readBack.cocktails.map(\.name), ["Gimlet"])
+        XCTAssertEqual(readBack.cocktails.first?.dateAdded.timeIntervalSince1970 ?? 0,
+                       backup.cocktails.first?.dateAdded.timeIntervalSince1970 ?? -1, accuracy: 0.001)
+        let text = try XCTUnwrap(String(data: data, encoding: .utf8))
+        XCTAssertTrue(text.contains("\"name\" : \"Gimlet\""), "Readable, indented JSON")
+    }
+
+    func testDatesAreWrittenToTheMillisecondAndReadBackExactly() throws {
+        let date = Date(timeIntervalSince1970: 1_797_532_258.4567)
+        let text = BackupDate.text(for: date)
+        XCTAssertEqual(text, "2026-12-17T18:30:58.457Z")
+        let readBack = try XCTUnwrap(BackupDate.date(from: text))
+        XCTAssertEqual(BackupDate.text(for: readBack), text, "Writing it again gives the same text")
+        XCTAssertEqual(readBack.timeIntervalSince1970, 1_797_532_258.457, accuracy: 0.000_001)
+        XCTAssertEqual(BackupDate.text(for: Date(timeIntervalSince1970: 1_797_532_258)), "2026-12-17T18:30:58.000Z")
+        XCTAssertNil(BackupDate.date(from: "2026-12-17T18:30:58Z"), "Only the backup's own format")
+    }
+
+    func testTheFileIsNamedForTheDay() throws {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = .current
+        let date = try XCTUnwrap(calendar.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 23, minute: 30)))
+        XCTAssertEqual(CollectionBackup.fileName(on: date), "My Cocktail Collection Backup 2026-12-17.json",
+                       "The local date, even late in the evening")
+
+        let backup = try CollectionBackup(context: context, defaults: defaults, createdAt: date)
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("BackupTest-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let url = try backup.write(to: folder)
+        XCTAssertEqual(url.lastPathComponent, "My Cocktail Collection Backup 2026-12-17.json")
+        XCTAssertEqual(try Data(contentsOf: url), try backup.encoded())
     }
 }

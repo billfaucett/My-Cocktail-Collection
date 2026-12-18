@@ -121,6 +121,10 @@ struct CocktailListView: View {
     @State private var showSettings = false
     @State private var cocktailToDelete: DB.Cocktail?
     @State private var errorMessage: String?
+    #if DEBUG
+    /// How many duplicate classics Remove Duplicate Classics just removed, to confirm it.
+    @State private var duplicatesRemoved: Int?
+    #endif
     /// Libraries other people share with you, listed in the More menu.
     @Query(sort: \DB.Library.name) private var libraries: [DB.Library]
     @State private var openLibrary: DB.Library?
@@ -137,7 +141,7 @@ struct CocktailListView: View {
     }
 
     var body: some View {
-        if horizontalSizeClass == .regular {
+        if AdaptiveLayout.usesIPadLayout(horizontalSizeClass) {
             // Full-width iPad: the list on the left, the selected recipe on the right.
             NavigationSplitView {
                 cocktailList(inSplitView: true)
@@ -254,6 +258,14 @@ struct CocktailListView: View {
                 Label("Settings…", systemImage: "gearshape")
             }
 
+            #if DEBUG
+            Button(role: .destructive) {
+                run { duplicatesRemoved = try ModelSeeder.removeDuplicateBuiltInCocktails(context: context) }
+            } label: {
+                Label("Remove Duplicate Classics (Debug)", systemImage: "square.on.square")
+            }
+            #endif
+
             if !houseFavoritesAdded {
                 Divider()
                 Button {
@@ -289,6 +301,17 @@ struct CocktailListView: View {
         } message: {
             Text(errorMessage ?? "")
         }
+        #if DEBUG
+        .alert("Duplicate Classics", isPresented: Binding(
+            get: { duplicatesRemoved != nil },
+            set: { if !$0 { duplicatesRemoved = nil } }
+        )) {
+            Button("OK", role: .cancel) { }
+        } message: {
+            let count = duplicatesRemoved ?? 0
+            Text(count == 0 ? "No duplicates found." : "Removed \(count) duplicate \(count == 1 ? "classic" : "classics").")
+        }
+        #endif
         .alert("No Longer Shared", isPresented: Binding(
             get: { syncStatus.notice != nil },
             set: { if !$0 { syncStatus.notice = nil } }
